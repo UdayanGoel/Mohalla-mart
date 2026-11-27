@@ -2,8 +2,11 @@ import { initializeApp } from 'firebase/app';
 import {
   getAuth,
   GoogleAuthProvider,
+  RecaptchaVerifier,
+  signInWithPhoneNumber,
   signInWithPopup,
   signOut,
+  type ConfirmationResult,
   type User,
 } from 'firebase/auth';
 import {
@@ -40,12 +43,14 @@ export interface FirestoreErrorInfo {
   authInfo: {
     userId?: string | null;
     email?: string | null;
+    phoneNumber?: string | null;
     emailVerified?: boolean | null;
     isAnonymous?: boolean | null;
     tenantId?: string | null;
     providerInfo?: {
       providerId?: string | null;
       email?: string | null;
+      phoneNumber?: string | null;
     }[];
   };
 }
@@ -60,6 +65,7 @@ export function handleFirestoreError(
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
+      phoneNumber: auth.currentUser?.phoneNumber,
       emailVerified: auth.currentUser?.emailVerified,
       isAnonymous: auth.currentUser?.isAnonymous,
       tenantId: auth.currentUser?.tenantId,
@@ -67,6 +73,7 @@ export function handleFirestoreError(
         auth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
+          phoneNumber: provider.phoneNumber,
         })) || [],
     },
     operationType,
@@ -95,6 +102,50 @@ export async function testConnection(): Promise<boolean> {
 export async function signInWithGoogle(): Promise<User> {
   const result = await signInWithPopup(auth, googleProvider);
   return result.user;
+}
+
+export function normalizePhoneE164(raw: string, defaultCountryCode = '+91'): string {
+  const trimmed = raw.trim().replace(/[\s\-().]/g, '');
+  if (!trimmed) return '';
+  if (trimmed.startsWith('+')) {
+    return `+${trimmed.slice(1).replace(/\D/g, '')}`;
+  }
+  const digits = trimmed.replace(/\D/g, '').replace(/^0+/, '');
+  if (!digits) return '';
+  const prefix = defaultCountryCode.startsWith('+')
+    ? defaultCountryCode
+    : `+${defaultCountryCode}`;
+  return `${prefix}${digits}`;
+}
+
+export function isValidE164Phone(phoneE164: string): boolean {
+  return /^\+[1-9]\d{6,14}$/.test(phoneE164);
+}
+
+export function createPhoneRecaptcha(
+  container: string | HTMLElement,
+  size: 'invisible' | 'normal' = 'invisible'
+): RecaptchaVerifier {
+  return new RecaptchaVerifier(auth, container, { size });
+}
+
+export async function sendPhoneOtp(
+  phoneE164: string,
+  verifier: RecaptchaVerifier
+): Promise<ConfirmationResult> {
+  return signInWithPhoneNumber(auth, phoneE164, verifier);
+}
+
+export async function verifyPhoneOtp(
+  confirmation: ConfirmationResult,
+  code: string
+): Promise<User> {
+  const result = await confirmation.confirm(code.trim());
+  return result.user;
+}
+
+export function getFirebaseConsoleAuthUrl(): string {
+  return `https://console.firebase.google.com/project/${firebaseConfig.projectId}/authentication/providers`;
 }
 
 export async function logoutUser(): Promise<void> {

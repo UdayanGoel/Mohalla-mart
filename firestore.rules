@@ -25,11 +25,14 @@ service cloud.firestore {
     }
 
     function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
+      return isSignedIn() && (
+        request.auth.token.email_verified == true ||
+        (request.auth.token.firebase.sign_in_provider == 'phone' && request.auth.token.phone_number is string && request.auth.token.phone_number.size() >= 7)
+      );
     }
 
     function isAdmin() {
-      return isVerified() && request.auth.token.email == 'goeludayan@gmail.com';
+      return isSignedIn() && request.auth.token.email_verified == true && request.auth.token.email == 'goeludayan@gmail.com';
     }
 
     function hasRegisteredRole(role) {

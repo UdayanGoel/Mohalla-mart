@@ -327,7 +327,7 @@ function AppShell() {
           setProfile(loaded);
           if (intendedRole && intendedRole !== loaded.role) {
             setRoleAccessBanner(
-              `This Google account is registered as a ${roleLabel(loaded.role)}. Redirected to your ${roleLabel(loaded.role)} Dashboard.`
+              `This account is registered as a ${roleLabel(loaded.role)}. Redirected to your ${roleLabel(loaded.role)} Dashboard.`
             );
           } else if (intendedRole && intendedRole === loaded.role) {
             setRoleAccessBanner(null);
@@ -770,7 +770,10 @@ function AppShell() {
                   >
                     <UserCheck className="w-4 h-4 text-[var(--primary)]" />
                     <span className="max-w-[110px] truncate">
-                      {profile?.displayName || firebaseUser.displayName || 'Account'}
+                      {profile?.displayName ||
+                        firebaseUser.displayName ||
+                        firebaseUser.phoneNumber ||
+                        'Account'}
                     </span>
                   </button>
                 )}
@@ -1103,7 +1106,11 @@ function AppShell() {
                     }}
                     className="min-h-[40px] px-3 py-1.5 rounded-[8px] bg-[var(--muted)] font-medium text-[var(--forest)]"
                   >
-                    {profile?.displayName || firebaseUser.displayName} · Profile
+                    {profile?.displayName ||
+                      firebaseUser.displayName ||
+                      firebaseUser.phoneNumber ||
+                      'Account'}{' '}
+                    · Profile
                   </button>
                   <button
                     type="button"

@@ -41,7 +41,7 @@ export const SetupGuideModal: React.FC<SetupGuideModalProps> = ({
             </h3>
             <ul className="list-disc pl-5 space-y-1.5 text-xs sm:text-sm">
               <li>
-                <span className="font-semibold text-slate-900">Firebase</span>: Configured via <span className="font-mono">firebase-applet-config.json</span> with Google Sign-In, Cloud Firestore (<span className="font-mono">firestore.rules</span>), and Firebase Storage (<span className="font-mono">storage.rules</span>) for shop &amp; product images.
+                <span className="font-semibold text-slate-900">Firebase</span>: Configured via <span className="font-mono">firebase-applet-config.json</span> with Phone Number OTP &amp; Google Sign-In, Cloud Firestore (<span className="font-mono">firestore.rules</span>), and Firebase Storage (<span className="font-mono">storage.rules</span>) for shop &amp; product images.
               </li>
               <li>
                 <span className="font-semibold text-slate-900">Gemini AI</span>: Uses server-side <span className="font-mono">GEMINI_API_KEY</span> via <span className="font-mono">/api/ai/*</span> routes (never exposed in browser code).
@@ -60,25 +60,25 @@ export const SetupGuideModal: React.FC<SetupGuideModalProps> = ({
               2. Testing All Three User Roles (Strict Role Isolation)
             </h3>
             <p className="text-xs text-slate-600">
-              Each registered Google account is permanently bound to its chosen role (<span className="font-semibold">Customer</span>, <span className="font-semibold">Vendor</span>, or <span className="font-semibold">Delivery Partner</span>) and automatically redirected only to that role&apos;s dashboard. Sign out between accounts to test all three workflows.
+              Each registered Phone Number or Google account is permanently bound to its chosen role (<span className="font-semibold">Customer</span>, <span className="font-semibold">Vendor</span>, or <span className="font-semibold">Delivery Partner</span>) and automatically redirected only to that role&apos;s dashboard. Sign out between accounts to test all three workflows.
             </p>
             <div className="space-y-3 text-xs sm:text-sm">
               <div className="p-3.5 rounded-xl bg-[#F7F9F8] border border-slate-200">
                 <div className="font-bold text-[#0C831F]">Step A · Vendor Registration &amp; Catalog</div>
                 <p className="mt-1">
-                  Open <strong>Register &rarr; Vendor</strong> and sign in with a Vendor Google account. Enter your shop profile (or click <strong>Seed Sample Shop &amp; Products</strong>), upload product photos via Firebase Storage, and generate descriptions with Gemini AI.
+                  Open <strong>Sign Up &rarr; Vendor</strong> and verify via Phone OTP or Google. Enter your shop profile (or click <strong>Seed Sample Shop &amp; Products</strong>), upload product photos via Firebase Storage, and generate descriptions with Gemini AI.
                 </p>
               </div>
               <div className="p-3.5 rounded-xl bg-[#F7F9F8] border border-slate-200">
                 <div className="font-bold text-[#0C831F]">Step B · Delivery Partner Registration</div>
                 <p className="mt-1">
-                  Open <strong>Register &rarr; Delivery Partner</strong> with a second Google account, choose your vehicle type, and ensure your status is toggled <strong>Online</strong> so local vendors can assign deliveries to you.
+                  Open <strong>Sign Up &rarr; Delivery Partner</strong> with a second phone number or Google account, choose your vehicle type, and ensure your status is toggled <strong>Online</strong> so local vendors can assign deliveries to you.
                 </p>
               </div>
               <div className="p-3.5 rounded-xl bg-[#F7F9F8] border border-slate-200">
                 <div className="font-bold text-[#0C831F]">Step C · Customer Registration, Order &amp; End-to-End Fulfillment</div>
                 <p className="mt-1">
-                  Register with a Customer Google account, browse nearby shops, add items to your cart, and complete Mohalla Pay checkout. Sign back in as the Vendor to accept, prepare, and dispatch the order to the Delivery Partner, then sign in as the Delivery Partner to confirm pickup and mark it delivered.
+                  Register with a Customer phone number or Google account, browse nearby shops, add items to your cart, and complete Mohalla Pay checkout. Sign back in as the Vendor to accept, prepare, and dispatch the order to the Delivery Partner, then sign in as the Delivery Partner to confirm pickup and mark it delivered.
                 </p>
               </div>
             </div>

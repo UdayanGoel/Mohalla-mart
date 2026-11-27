@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   ShoppingBag,
@@ -8,6 +8,10 @@ import {
   Lock,
   LogOut,
   Loader2,
+  Phone,
+  ShieldCheck,
+  RotateCcw,
+  ExternalLink,
 } from 'lucide-react';
 import {
   doc,
@@ -16,14 +20,24 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { type User } from 'firebase/auth';
 import {
+  type ConfirmationResult,
+  type RecaptchaVerifier,
+  type User,
+} from 'firebase/auth';
+import {
+  createPhoneRecaptcha,
   db,
+  getFirebaseConsoleAuthUrl,
   handleFirestoreError,
+  isValidE164Phone,
   logoutUser,
   makeId,
+  normalizePhoneE164,
   OperationType,
+  sendPhoneOtp,
   signInWithGoogle,
+  verifyPhoneOtp,
 } from '../lib/firebase';
 import { DEFAULT_CENTER, GENERATED_ASSETS } from '../lib/geo';
 import {
@@ -58,26 +72,122 @@ const ROLE_OPTIONS: Array<{
     role: 'customer',
     title: 'Customer',
     desc: 'Discover local shops, order groceries & track deliveries.',
-    registerHint: 'Browse nearby vendors, use AI shopping tools & place orders.',
+    registerHint:
+      'Browse nearby vendors, use AI shopping tools & place orders.',
     icon: ShoppingBag,
   },
   {
     role: 'vendor',
     title: 'Vendor',
     desc: 'Open your shop profile, manage inventory & fulfill orders.',
-    registerHint: 'Launch your neighbourhood storefront, upload products & manage orders.',
+    registerHint:
+      'Launch your neighbourhood storefront, upload products & manage orders.',
     icon: Store,
   },
   {
     role: 'delivery',
     title: 'Delivery Partner',
     desc: 'Accept neighbourhood delivery tasks & track earnings.',
-    registerHint: 'Receive pickup & dropoff routes from nearby shops and earn per trip.',
+    registerHint:
+      'Receive pickup & dropoff routes from nearby shops and earn per trip.',
     icon: Truck,
   },
 ];
 
+const COUNTRY_CODES = [
+  { code: '+91', label: 'IN +91' },
+  { code: '+1', label: 'US +1' },
+  { code: '+44', label: 'UK +44' },
+  { code: '+971', label: 'AE +971' },
+  { code: '+65', label: 'SG +65' },
+];
+
 const VEHICLE_OPTIONS = ['Bike / Scooter', 'Bicycle', 'EV / Van', 'On Foot'];
+
+function parseFirebasePhoneError(err: unknown): {
+  message: string;
+  needsConsoleEnable: boolean;
+} {
+  const raw = err instanceof Error ? err.message : String(err);
+  const code = (err as { code?: string })?.code || '';
+
+  if (
+    code === 'auth/operation-not-allowed' ||
+    raw.includes('operation-not-allowed')
+  ) {
+    return {
+      message:
+        'Phone Number sign-in is not enabled in Firebase Console yet. Enable the Phone provider under Authentication -> Sign-in method.',
+      needsConsoleEnable: true,
+    };
+  }
+  if (
+    code === 'auth/unauthorized-domain' ||
+    raw.includes('unauthorized-domain')
+  ) {
+    return {
+      message:
+        'This domain is not authorized for Firebase Phone Auth. Add the current app domain under Authentication -> Settings -> Authorized domains in Firebase Console.',
+      needsConsoleEnable: true,
+    };
+  }
+  if (
+    code === 'auth/invalid-phone-number' ||
+    raw.includes('invalid-phone-number')
+  ) {
+    return {
+      message:
+        'Please enter a valid mobile number (e.g. 10-digit number or +91 98765 43210).',
+      needsConsoleEnable: false,
+    };
+  }
+  if (
+    code === 'auth/invalid-verification-code' ||
+    raw.includes('invalid-verification-code')
+  ) {
+    return {
+      message: 'Incorrect 6-digit OTP. Please check the code and try again.',
+      needsConsoleEnable: false,
+    };
+  }
+  if (code === 'auth/code-expired' || raw.includes('code-expired')) {
+    return {
+      message: 'This OTP has expired. Tap Resend OTP to get a new code.',
+      needsConsoleEnable: false,
+    };
+  }
+  if (
+    code === 'auth/too-many-requests' ||
+    raw.includes('too-many-requests')
+  ) {
+    return {
+      message:
+        'Too many verification attempts right now. Please wait a bit before requesting another OTP.',
+      needsConsoleEnable: false,
+    };
+  }
+  if (
+    code === 'auth/captcha-check-failed' ||
+    raw.includes('captcha-check-failed')
+  ) {
+    return {
+      message:
+        'reCAPTCHA verification could not complete. Refresh or try again in a moment.',
+      needsConsoleEnable: true,
+    };
+  }
+  if (code === 'auth/quota-exceeded' || raw.includes('quota-exceeded')) {
+    return {
+      message:
+        'SMS OTP quota exceeded for this project. Use Firebase test phone numbers in Console or continue with Google.',
+      needsConsoleEnable: true,
+    };
+  }
+  return {
+    message: raw || 'Could not verify phone number. Please try again.',
+    needsConsoleEnable: false,
+  };
+}
 
 export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
   isOpen,
@@ -95,7 +205,9 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
   const [displayName, setDisplayName] = useState<string>(
     profile?.displayName || firebaseUser?.displayName || ''
   );
-  const [phone, setPhone] = useState<string>(privateInfo?.phone || '');
+  const [phone, setPhone] = useState<string>(
+    privateInfo?.phone || firebaseUser?.phoneNumber || ''
+  );
   const [neighborhood, setNeighborhood] = useState<string>(
     profile?.neighborhood || DEFAULT_CENTER.neighborhood
   );
@@ -105,9 +217,23 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
   const [lat, setLat] = useState<number>(profile?.lat ?? DEFAULT_CENTER.lat);
   const [lng, setLng] = useState<number>(profile?.lng ?? DEFAULT_CENTER.lng);
 
+  // Phone number OTP auth state
+  const [countryCode, setCountryCode] = useState<string>('+91');
+  const [phoneInput, setPhoneInput] = useState<string>('');
+  const [otpCode, setOtpCode] = useState<string>('');
+  const [confirmationResult, setConfirmationResult] =
+    useState<ConfirmationResult | null>(null);
+  const [sentPhoneE164, setSentPhoneE164] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState<number>(0);
+  const [phoneConsoleHint, setPhoneConsoleHint] = useState<boolean>(false);
+  const recaptchaContainerRef = useRef<HTMLDivElement | null>(null);
+  const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
+
   // Vendor registration fields (new vendor onboarding)
   const [shopName, setShopName] = useState<string>('');
-  const [shopCategory, setShopCategory] = useState<string>(MARKET_CATEGORIES[0]);
+  const [shopCategory, setShopCategory] = useState<string>(
+    MARKET_CATEGORIES[0]
+  );
 
   // Delivery partner registration fields
   const [vehicleType, setVehicleType] = useState<string>(
@@ -120,28 +246,71 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const clearRecaptcha = () => {
+    if (recaptchaVerifierRef.current) {
+      try {
+        recaptchaVerifierRef.current.clear();
+      } catch {
+        // Ignore already-cleared widget
+      }
+      recaptchaVerifierRef.current = null;
+    }
+    if (recaptchaContainerRef.current) {
+      recaptchaContainerRef.current.innerHTML = '';
+    }
+  };
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      clearRecaptcha();
+      return;
+    }
     setAuthMode(initialMode);
     setRole(profile?.role || initialRole);
     setDisplayName(profile?.displayName || firebaseUser?.displayName || '');
+    setPhone(
+      privateInfo?.phone || firebaseUser?.phoneNumber || ''
+    );
     setNeighborhood(profile?.neighborhood || DEFAULT_CENTER.neighborhood);
     setLat(profile?.lat ?? DEFAULT_CENTER.lat);
     setLng(profile?.lng ?? DEFAULT_CENTER.lng);
     setVehicleType(profile?.vehicleType || VEHICLE_OPTIONS[0]);
     setIsAvailableForDelivery(profile?.isAvailableForDelivery ?? true);
+    setConfirmationResult(null);
+    setSentPhoneE164(null);
+    setOtpCode('');
+    setResendCooldown(0);
+    setPhoneConsoleHint(false);
     setError(null);
-  }, [isOpen, initialMode, initialRole, profile, firebaseUser]);
+  }, [isOpen, initialMode, initialRole, profile, firebaseUser, privateInfo?.phone]);
 
   useEffect(() => {
     if (!isOpen || !privateInfo) return;
-    setPhone((prev) => (prev === '' && privateInfo.phone ? privateInfo.phone : prev));
+    setPhone((prev) =>
+      prev === '' && privateInfo.phone
+        ? privateInfo.phone
+        : prev || firebaseUser?.phoneNumber || ''
+    );
     setAddress((prev) =>
       prev === 'Block B, Central Market Road' && privateInfo.savedAddress
         ? privateInfo.savedAddress
         : prev
     );
-  }, [isOpen, privateInfo]);
+  }, [isOpen, privateInfo, firebaseUser?.phoneNumber]);
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return;
+    const timer = window.setInterval(() => {
+      setResendCooldown((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [resendCooldown]);
+
+  useEffect(() => {
+    return () => {
+      clearRecaptcha();
+    };
+  }, []);
 
   if (!isOpen) return null;
 
@@ -154,9 +323,78 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
     setError(null);
   };
 
+  const handleSendOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const formatted = normalizePhoneE164(phoneInput, countryCode);
+    if (!isValidE164Phone(formatted)) {
+      setError(
+        'Enter a valid phone number (e.g. 9876543210 or +91 98765 43210).'
+      );
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    setPhoneConsoleHint(false);
+    onSelectIntendedRole?.(role);
+
+    try {
+      clearRecaptcha();
+      const container = recaptchaContainerRef.current;
+      if (!container) {
+        throw new Error('Verification widget failed to initialize.');
+      }
+      const verifier = createPhoneRecaptcha(container, 'invisible');
+      recaptchaVerifierRef.current = verifier;
+      const result = await sendPhoneOtp(formatted, verifier);
+      setConfirmationResult(result);
+      setSentPhoneE164(formatted);
+      setOtpCode('');
+      setResendCooldown(30);
+    } catch (err) {
+      clearRecaptcha();
+      const parsed = parseFirebasePhoneError(err);
+      setError(parsed.message);
+      setPhoneConsoleHint(parsed.needsConsoleEnable);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!confirmationResult) return;
+
+    const cleanCode = otpCode.replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      setError('Please enter the 6-digit OTP sent to your mobile number.');
+      return;
+    }
+
+    setLoading(true);
+    setError(null);
+    onSelectIntendedRole?.(role);
+
+    try {
+      const user = await verifyPhoneOtp(confirmationResult, cleanCode);
+      if (user.phoneNumber) {
+        setPhone(user.phoneNumber);
+      }
+      clearRecaptcha();
+      setConfirmationResult(null);
+    } catch (err) {
+      const parsed = parseFirebasePhoneError(err);
+      setError(parsed.message);
+      setPhoneConsoleHint(parsed.needsConsoleEnable);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleGoogleAuth = async () => {
     setLoading(true);
     setError(null);
+    setPhoneConsoleHint(false);
     onSelectIntendedRole?.(role);
     try {
       const user = await signInWithGoogle();
@@ -185,7 +423,11 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
     const cleanAddress = (
       address.trim() || 'Block B, Central Market Road'
     ).slice(0, FIELD_LIMITS.ADDRESS_MAX);
-    const cleanPhone = phone.trim().slice(0, 30);
+    const cleanPhone = (
+      phone.trim() ||
+      firebaseUser.phoneNumber ||
+      ''
+    ).slice(0, 30);
 
     if (cleanName.length < 2) {
       setError('Please enter your full name (at least 2 characters).');
@@ -193,7 +435,9 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
     }
 
     if (!profile && role === 'vendor' && shopName.trim().length < 2) {
-      setError('Please enter your storefront shop name (at least 2 characters).');
+      setError(
+        'Please enter your storefront shop name (at least 2 characters).'
+      );
       return;
     }
 
@@ -266,7 +510,8 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
         neighborhood: cleanNeighborhood,
         lat,
         lng,
-        isAvailableForDelivery: role === 'delivery' ? isAvailableForDelivery : false,
+        isAvailableForDelivery:
+          role === 'delivery' ? isAvailableForDelivery : false,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
@@ -332,27 +577,27 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-      <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden my-auto pb-safe">
-        <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-slate-200">
+      <div className="bg-white border border-[var(--border)] rounded-t-3xl sm:rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden my-auto pb-safe">
+        <div className="flex items-center justify-between px-5 sm:px-6 py-4 border-b border-[var(--border)]">
           <div className="min-w-0 pr-2">
-            <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 truncate">
+            <h2 className="font-display text-base sm:text-lg font-bold text-[var(--forest)] truncate">
               {firebaseUser
                 ? profile
                   ? `${activeRoleOption.title} Account Settings`
                   : `Complete ${activeRoleOption.title} Registration`
                 : authMode === 'register'
-                  ? `Register as ${activeRoleOption.title}`
+                  ? `Sign up as ${activeRoleOption.title}`
                   : `${activeRoleOption.title} Login`}
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Firebase Authentication · Role-locked access to your dedicated dashboard
+            <p className="text-xs text-[var(--muted-foreground)] mt-0.5">
+              Phone Number OTP or Google · Role-locked access to your workspace
             </p>
           </div>
           {(!firebaseUser || profile) && (
             <button
               type="button"
               onClick={onClose}
-              className="p-2 text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer shrink-0"
+              className="min-w-[40px] min-h-[40px] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--forest)] rounded-[8px] cursor-pointer shrink-0"
               aria-label="Close modal"
             >
               <X className="w-5 h-5" />
@@ -362,8 +607,32 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
 
         <div className="p-5 sm:p-6 max-h-[82vh] overflow-y-auto">
           {error && (
-            <div className="mb-4 p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
-              {error}
+            <div className="mb-4 p-3.5 rounded-[10px] bg-red-50 border border-red-200 text-xs text-red-700 space-y-2">
+              <p>{error}</p>
+              {phoneConsoleHint && (
+                <div className="pt-1 border-t border-red-200/70 text-[11px] text-red-800 space-y-1">
+                  <p className="font-semibold">
+                    Quick Firebase Console setup for Phone Login:
+                  </p>
+                  <p>
+                    1. Open{' '}
+                    <a
+                      href={getFirebaseConsoleAuthUrl()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="underline font-semibold inline-flex items-center gap-1"
+                    >
+                      Authentication &rarr; Sign-in method
+                      <ExternalLink className="w-3 h-3" />
+                    </a>{' '}
+                    and enable <strong>Phone</strong>.
+                  </p>
+                  <p>
+                    2. Under <strong>Authentication &rarr; Settings &rarr; Authorized domains</strong>, ensure{' '}
+                    <span className="font-mono">{window.location.hostname}</span> is listed.
+                  </p>
+                </div>
+              )}
             </div>
           )}
 
@@ -371,31 +640,37 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
             <div className="space-y-5">
               {/* Login / Register Toggle */}
               <div className="flex items-center justify-between gap-3 flex-wrap">
-                <span className="text-xs font-bold text-slate-700">
+                <span className="text-xs font-bold text-[var(--forest)]">
                   1. Choose Portal &amp; Action
                 </span>
-                <div className="inline-flex p-1 bg-[#F7F9F8] border border-slate-200 rounded-xl">
+                <div className="inline-flex p-1 bg-[var(--muted)] border border-[var(--border)] rounded-[10px]">
                   <button
                     type="button"
-                    onClick={() => setAuthMode('login')}
-                    className={`px-3.5 min-h-[36px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                    onClick={() => {
+                      setAuthMode('login');
+                      setError(null);
+                    }}
+                    className={`px-3.5 min-h-[36px] text-xs font-semibold rounded-[7px] transition-colors cursor-pointer ${
                       authMode === 'login'
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-[var(--forest)] shadow-2xs'
+                        : 'text-[var(--muted-foreground)] hover:text-[var(--forest)]'
                     }`}
                   >
                     Login
                   </button>
                   <button
                     type="button"
-                    onClick={() => setAuthMode('register')}
-                    className={`px-3.5 min-h-[36px] text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+                    onClick={() => {
+                      setAuthMode('register');
+                      setError(null);
+                    }}
+                    className={`px-3.5 min-h-[36px] text-xs font-semibold rounded-[7px] transition-colors cursor-pointer ${
                       authMode === 'register'
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'text-slate-600 hover:text-slate-900'
+                        ? 'bg-white text-[var(--forest)] shadow-2xs'
+                        : 'text-[var(--muted-foreground)] hover:text-[var(--forest)]'
                     }`}
                   >
-                    Register New Account
+                    Sign Up
                   </button>
                 </div>
               </div>
@@ -410,28 +685,30 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                       key={opt.role}
                       type="button"
                       onClick={() => handleSelectPortalRole(opt.role)}
-                      className={`p-4 rounded-2xl border text-left transition-colors cursor-pointer ${
+                      className={`p-3.5 rounded-[10px] border text-left transition-colors cursor-pointer ${
                         active
-                          ? 'border-[#0C831F] bg-emerald-50/70'
-                          : 'border-slate-200 hover:border-slate-300 bg-white'
+                          ? 'border-[var(--primary)] bg-[var(--secondary)]'
+                          : 'border-[var(--border)] hover:border-[var(--primary)]/50 bg-white'
                       }`}
                     >
                       <div className="flex items-center justify-between mb-2">
                         <span
-                          className={`w-8 h-8 rounded-xl flex items-center justify-center ${
+                          className={`w-8 h-8 rounded-[8px] flex items-center justify-center ${
                             active
-                              ? 'bg-[#0C831F] text-white'
-                              : 'bg-slate-100 text-slate-600'
+                              ? 'bg-[var(--primary)] text-white'
+                              : 'bg-[var(--muted)] text-[var(--muted-foreground)]'
                           }`}
                         >
                           <Icon className="w-4 h-4" />
                         </span>
-                        {active && <Check className="w-4 h-4 text-[#0C831F]" />}
+                        {active && (
+                          <Check className="w-4 h-4 text-[var(--primary)]" />
+                        )}
                       </div>
-                      <div className="text-sm font-bold text-slate-900">
+                      <div className="text-sm font-bold text-[var(--forest)]">
                         {opt.title}
                       </div>
-                      <div className="text-xs text-slate-600 mt-1 leading-snug">
+                      <div className="text-xs text-[var(--muted-foreground)] mt-1 leading-snug">
                         {opt.desc}
                       </div>
                     </button>
@@ -439,45 +716,213 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                 })}
               </div>
 
-              <div className="p-5 rounded-2xl border border-slate-200 bg-[#F7F9F8] text-center space-y-4">
-                <div className="space-y-1.5 max-w-md mx-auto">
-                  <h3 className="font-display text-base font-bold text-slate-900">
+              {/* Phone Number OTP Auth Card + Google Fallback */}
+              <div className="p-5 rounded-[12px] border border-[var(--border)] bg-[var(--muted)] space-y-4">
+                <div className="space-y-1 text-center max-w-md mx-auto">
+                  <h3 className="font-display text-base font-bold text-[var(--forest)]">
                     {authMode === 'register'
                       ? `Create your ${activeRoleOption.title} account`
                       : `Sign in to ${activeRoleOption.title} Dashboard`}
                   </h3>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    {activeRoleOption.registerHint} Each account is strictly locked to its registered role after sign-up.
+                  <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
+                    {activeRoleOption.registerHint} Each account stays locked to its registered role.
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => void handleGoogleAuth()}
-                  disabled={loading}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2.5 px-6 min-h-[48px] text-sm font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
-                >
-                  {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-                  {authMode === 'register'
-                    ? `Register with Google as ${activeRoleOption.title}`
-                    : `Sign In with Google (${activeRoleOption.title})`}
-                </button>
+                {!confirmationResult ? (
+                  <form
+                    onSubmit={(e) => void handleSendOtp(e)}
+                    className="max-w-md mx-auto space-y-3"
+                  >
+                    <label
+                      htmlFor="phone-auth-input"
+                      className="block text-xs font-semibold text-[var(--forest)]"
+                    >
+                      {authMode === 'register'
+                        ? 'Sign up with Mobile Number (OTP)'
+                        : 'Login with Mobile Number (OTP)'}
+                    </label>
+                    <div className="flex items-stretch gap-2">
+                      <select
+                        aria-label="Country code"
+                        value={countryCode}
+                        onChange={(e) => setCountryCode(e.target.value)}
+                        className="px-2.5 min-h-[44px] text-xs font-semibold bg-white border border-[var(--border)] rounded-[8px] text-[var(--forest)] focus:outline-none focus:border-[var(--primary)] shrink-0"
+                      >
+                        {COUNTRY_CODES.map((c) => (
+                          <option key={c.code} value={c.code}>
+                            {c.label}
+                          </option>
+                        ))}
+                      </select>
+                      <div className="flex-1 min-w-0 relative">
+                        <Phone className="w-4 h-4 text-[var(--muted-foreground)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                        <input
+                          id="phone-auth-input"
+                          type="tel"
+                          inputMode="tel"
+                          autoComplete="tel-national"
+                          value={phoneInput}
+                          onChange={(e) => setPhoneInput(e.target.value)}
+                          placeholder="98765 43210"
+                          className="w-full pl-9 pr-3 min-h-[44px] text-sm bg-white border border-[var(--border)] rounded-[8px] text-[var(--forest)] placeholder:text-[var(--muted-foreground)] focus:outline-none focus:border-[var(--primary)] tabular-nums"
+                        />
+                      </div>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={loading || !phoneInput.trim()}
+                      className="w-full inline-flex items-center justify-center gap-2 px-5 min-h-[46px] text-sm font-bold text-white bg-[var(--primary)] hover:bg-[var(--forest)] rounded-[8px] transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {loading ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Phone className="w-4 h-4" />
+                      )}
+                      <span>
+                        {authMode === 'register'
+                          ? `Send OTP to Sign Up as ${activeRoleOption.title}`
+                          : 'Send OTP to Login'}
+                      </span>
+                    </button>
+                  </form>
+                ) : (
+                  <form
+                    onSubmit={(e) => void handleVerifyOtp(e)}
+                    className="max-w-md mx-auto space-y-3 bg-white p-4 rounded-[10px] border border-[var(--border)]"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--forest)]">
+                        <ShieldCheck className="w-4 h-4 text-[var(--primary)]" />
+                        OTP sent to{' '}
+                        <span className="font-mono">{sentPhoneE164}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          clearRecaptcha();
+                          setConfirmationResult(null);
+                          setOtpCode('');
+                          setError(null);
+                        }}
+                        className="text-[var(--primary)] hover:underline font-semibold cursor-pointer"
+                      >
+                        Change
+                      </button>
+                    </div>
+
+                    <div>
+                      <label
+                        htmlFor="phone-otp-input"
+                        className="block text-xs font-semibold text-[var(--forest)] mb-1.5"
+                      >
+                        Enter 6-digit verification code
+                      </label>
+                      <input
+                        id="phone-otp-input"
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={otpCode}
+                        onChange={(e) =>
+                          setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))
+                        }
+                        placeholder="••••••"
+                        className="w-full px-4 min-h-[46px] text-center font-mono text-lg font-bold tracking-[0.4em] bg-[var(--muted)] border border-[var(--border)] rounded-[8px] text-[var(--forest)] focus:outline-none focus:border-[var(--primary)] focus:bg-white"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="submit"
+                        disabled={loading || otpCode.length !== 6}
+                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 min-h-[44px] text-sm font-bold text-white bg-[var(--primary)] hover:bg-[var(--forest)] rounded-[8px] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                        <span>Verify OTP &amp; Continue</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={loading || resendCooldown > 0}
+                        onClick={() => void handleSendOtp()}
+                        className="px-3.5 min-h-[44px] inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--forest)] bg-[var(--muted)] hover:bg-[var(--secondary)] border border-[var(--border)] rounded-[8px] cursor-pointer disabled:opacity-50 shrink-0 tabular-nums"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {resendCooldown > 0 ? `${resendCooldown}s` : 'Resend'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+
+                {/* Invisible reCAPTCHA mount node */}
+                <div ref={recaptchaContainerRef} />
+
+                <div className="max-w-md mx-auto flex items-center gap-3">
+                  <div className="h-px flex-1 bg-[var(--border)]" />
+                  <span className="text-[11px] font-medium text-[var(--muted-foreground)] uppercase tracking-wider">
+                    or
+                  </span>
+                  <div className="h-px flex-1 bg-[var(--border)]" />
+                </div>
+
+                <div className="max-w-md mx-auto">
+                  <button
+                    type="button"
+                    onClick={() => void handleGoogleAuth()}
+                    disabled={loading}
+                    className="w-full inline-flex items-center justify-center gap-2.5 px-5 min-h-[44px] text-xs sm:text-sm font-semibold text-[var(--forest)] bg-white hover:bg-[var(--accent)] border border-[var(--border)] rounded-[8px] transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {loading ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <svg
+                        viewBox="0 0 24 24"
+                        className="w-4 h-4 shrink-0"
+                        aria-hidden="true"
+                      >
+                        <path
+                          fill="#4285F4"
+                          d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+                        />
+                        <path
+                          fill="#34A853"
+                          d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+                        />
+                        <path
+                          fill="#FBBC05"
+                          d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+                        />
+                        <path
+                          fill="#EA4335"
+                          d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+                        />
+                      </svg>
+                    )}
+                    <span>
+                      {authMode === 'register'
+                        ? `Sign up with Google as ${activeRoleOption.title}`
+                        : `Continue with Google (${activeRoleOption.title})`}
+                    </span>
+                  </button>
+                </div>
               </div>
             </div>
           ) : (
             <form onSubmit={handleSaveProfile} className="space-y-5">
               {/* Role Selection (New user) OR Locked Role Display (Existing user) */}
               {profile ? (
-                <div className="p-4 rounded-2xl border border-emerald-200 bg-emerald-50/60 flex flex-wrap items-center justify-between gap-3">
+                <div className="p-4 rounded-[10px] border border-[var(--border)] bg-[var(--secondary)] flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-xl bg-[#0C831F] text-white flex items-center justify-center shrink-0">
+                    <div className="w-9 h-9 rounded-[8px] bg-[var(--primary)] text-white flex items-center justify-center shrink-0">
                       <Lock className="w-4 h-4" />
                     </div>
                     <div>
-                      <div className="text-xs text-[#0C831F] font-semibold">
+                      <div className="text-xs text-[var(--primary)] font-semibold">
                         Registered Account Role (Locked)
                       </div>
-                      <div className="text-sm font-bold text-slate-900 capitalize">
+                      <div className="text-sm font-bold text-[var(--forest)] capitalize">
                         {profile.role === 'delivery'
                           ? 'Delivery Partner'
                           : profile.role}{' '}
@@ -491,7 +936,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                       void logoutUser();
                       onClose();
                     }}
-                    className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold text-slate-700 bg-white border border-slate-200 hover:border-slate-300 rounded-xl cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold text-[var(--forest)] bg-white border border-[var(--border)] hover:border-[var(--primary)] rounded-[8px] cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     Sign Out to Switch
@@ -499,8 +944,8 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                 </div>
               ) : (
                 <div>
-                  <label className="block text-sm font-bold text-slate-900 mb-2">
-                    Registering Role (Permanent for this Google account)
+                  <label className="block text-sm font-bold text-[var(--forest)] mb-2">
+                    Registering Role (Permanent for this account)
                   </label>
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     {ROLE_OPTIONS.map((opt) => {
@@ -511,26 +956,28 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                           key={opt.role}
                           type="button"
                           onClick={() => handleSelectPortalRole(opt.role)}
-                          className={`p-3.5 rounded-2xl border text-left transition-colors cursor-pointer ${
+                          className={`p-3.5 rounded-[10px] border text-left transition-colors cursor-pointer ${
                             active
-                              ? 'border-[#0C831F] bg-emerald-50/70'
-                              : 'border-slate-200 hover:border-slate-300 bg-white'
+                              ? 'border-[var(--primary)] bg-[var(--secondary)]'
+                              : 'border-[var(--border)] hover:border-[var(--primary)]/50 bg-white'
                           }`}
                         >
                           <div className="flex items-center justify-between mb-1.5">
                             <Icon
                               className={`w-4 h-4 ${
-                                active ? 'text-[#0C831F]' : 'text-slate-600'
+                                active
+                                  ? 'text-[var(--primary)]'
+                                  : 'text-[var(--muted-foreground)]'
                               }`}
                             />
                             {active && (
-                              <Check className="w-4 h-4 text-[#0C831F]" />
+                              <Check className="w-4 h-4 text-[var(--primary)]" />
                             )}
                           </div>
-                          <div className="text-sm font-bold text-slate-900">
+                          <div className="text-sm font-bold text-[var(--forest)]">
                             {opt.title}
                           </div>
-                          <div className="text-xs text-slate-600 mt-1 leading-snug">
+                          <div className="text-xs text-[var(--muted-foreground)] mt-1 leading-snug">
                             {opt.desc}
                           </div>
                         </button>
@@ -542,7 +989,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                  <label className="block text-xs font-semibold text-[var(--forest)] mb-1.5">
                     Full Name *
                   </label>
                   <input
@@ -552,29 +999,37 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                     value={displayName}
                     onChange={(e) => setDisplayName(e.target.value)}
                     placeholder="e.g. Aarav Sharma"
-                    className="w-full px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                    className="w-full px-3.5 min-h-[44px] text-sm border border-[var(--border)] rounded-[8px] focus:outline-none focus:border-[var(--primary)]"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-                    Phone Number
-                  </label>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-xs font-semibold text-[var(--forest)]">
+                      Phone Number
+                    </label>
+                    {firebaseUser.phoneNumber && (
+                      <span className="text-[11px] font-semibold text-[var(--primary)] inline-flex items-center gap-1">
+                        <ShieldCheck className="w-3.5 h-3.5" />
+                        Verified via OTP
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="tel"
                     maxLength={30}
                     value={phone}
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="+91 98765 43210"
-                    className="w-full px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                    className="w-full px-3.5 min-h-[44px] text-sm border border-[var(--border)] rounded-[8px] focus:outline-none focus:border-[var(--primary)]"
                   />
                 </div>
               </div>
 
               {/* Vendor-specific initial storefront registration */}
               {!profile && role === 'vendor' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-2xl bg-emerald-50/50 border border-emerald-200">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-4 rounded-[10px] bg-[var(--secondary)] border border-[var(--border)]">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    <label className="block text-xs font-semibold text-[var(--forest)] mb-1.5">
                       Shop / Business Name *
                     </label>
                     <input
@@ -584,17 +1039,17 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                       value={shopName}
                       onChange={(e) => setShopName(e.target.value)}
                       placeholder="e.g. Sharma Fresh Grocers"
-                      className="w-full px-3.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                      className="w-full px-3.5 min-h-[44px] text-sm bg-white border border-[var(--border)] rounded-[8px] focus:outline-none focus:border-[var(--primary)]"
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    <label className="block text-xs font-semibold text-[var(--forest)] mb-1.5">
                       Storefront Category *
                     </label>
                     <select
                       value={shopCategory}
                       onChange={(e) => setShopCategory(e.target.value)}
-                      className="w-full px-3.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                      className="w-full px-3.5 min-h-[44px] text-sm bg-white border border-[var(--border)] rounded-[8px] focus:outline-none focus:border-[var(--primary)]"
                     >
                       {MARKET_CATEGORIES.map((c) => (
                         <option key={c} value={c}>
@@ -607,16 +1062,17 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
               )}
 
               {/* Delivery-specific registration fields */}
-              {(profile?.role === 'delivery' || (!profile && role === 'delivery')) && (
-                <div className="p-4 rounded-2xl bg-[#F7F9F8] border border-slate-200 space-y-3">
+              {(profile?.role === 'delivery' ||
+                (!profile && role === 'delivery')) && (
+                <div className="p-4 rounded-[10px] bg-[var(--muted)] border border-[var(--border)] space-y-3">
                   <div>
-                    <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                    <label className="block text-xs font-semibold text-[var(--forest)] mb-1.5">
                       Delivery Vehicle Type
                     </label>
                     <select
                       value={vehicleType}
                       onChange={(e) => setVehicleType(e.target.value)}
-                      className="w-full sm:w-64 px-3.5 min-h-[44px] text-sm bg-white border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                      className="w-full sm:w-64 px-3.5 min-h-[44px] text-sm bg-white border border-[var(--border)] rounded-[8px] focus:outline-none focus:border-[var(--primary)]"
                     >
                       {VEHICLE_OPTIONS.map((v) => (
                         <option key={v} value={v}>
@@ -626,20 +1082,24 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                     </select>
                   </div>
 
-                  <label className="flex items-center gap-2.5 text-sm font-medium text-slate-800 cursor-pointer min-h-[36px]">
+                  <label className="flex items-center gap-2.5 text-sm font-medium text-[var(--forest)] cursor-pointer min-h-[36px]">
                     <input
                       type="checkbox"
                       checked={isAvailableForDelivery}
-                      onChange={(e) => setIsAvailableForDelivery(e.target.checked)}
-                      className="w-4 h-4 accent-[#0C831F] rounded"
+                      onChange={(e) =>
+                        setIsAvailableForDelivery(e.target.checked)
+                      }
+                      className="w-4 h-4 accent-[var(--primary)] rounded"
                     />
-                    <span>Mark me as online &amp; available for delivery assignments</span>
+                    <span>
+                      Mark me as online &amp; available for delivery assignments
+                    </span>
                   </label>
                 </div>
               )}
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                <label className="block text-xs font-semibold text-[var(--forest)] mb-1.5">
                   Neighbourhood / Locality
                 </label>
                 <input
@@ -648,12 +1108,12 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                   value={neighborhood}
                   onChange={(e) => setNeighborhood(e.target.value)}
                   placeholder="e.g. Indiranagar / Connaught Place"
-                  className="w-full px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                  className="w-full px-3.5 min-h-[44px] text-sm border border-[var(--border)] rounded-[8px] focus:outline-none focus:border-[var(--primary)]"
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                <label className="block text-xs font-semibold text-[var(--forest)] mb-1.5">
                   {role === 'vendor'
                     ? 'Shop Address & Map Pin *'
                     : 'Address & Map Pin *'}
@@ -672,12 +1132,12 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-200">
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-[var(--border)]">
                 {profile ? (
                   <button
                     type="button"
                     onClick={onClose}
-                    className="px-4 min-h-[44px] text-sm font-semibold text-slate-700 hover:bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                    className="px-4 min-h-[44px] text-sm font-semibold text-[var(--forest)] hover:bg-[var(--muted)] rounded-[8px] transition-colors cursor-pointer"
                   >
                     Cancel
                   </button>
@@ -685,7 +1145,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                   <button
                     type="button"
                     onClick={() => void logoutUser()}
-                    className="px-4 min-h-[44px] text-sm font-semibold text-slate-600 hover:text-red-700 rounded-xl transition-colors cursor-pointer"
+                    className="px-4 min-h-[44px] text-sm font-semibold text-[var(--muted-foreground)] hover:text-red-700 rounded-[8px] transition-colors cursor-pointer"
                   >
                     Cancel &amp; Sign Out
                   </button>
@@ -693,7 +1153,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                 <button
                   type="submit"
                   disabled={loading}
-                  className="px-5 min-h-[44px] text-sm font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+                  className="px-5 min-h-[44px] text-sm font-bold text-white bg-[var(--primary)] hover:bg-[var(--forest)] rounded-[8px] transition-colors cursor-pointer disabled:opacity-50"
                 >
                   {loading
                     ? 'Saving...'
