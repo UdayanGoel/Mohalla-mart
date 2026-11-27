@@ -1,0 +1,348 @@
+import React, { useEffect, useState } from 'react';
+import { Lock, ShieldCheck, Smartphone, CreditCard, Building2, X, Loader2 } from 'lucide-react';
+import { doc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import {
+  db,
+  handleFirestoreError,
+  makeId,
+  OperationType,
+} from '../lib/firebase';
+import { formatINR } from '../lib/geo';
+import type { Order, Product } from '../types/marketplace';
+
+interface PaymentGatewayModalProps {
+  order: Order | null;
+  onClose: () => void;
+  onPaid: (orderId: string) => void;
+}
+
+type PaymentMethod = 'upi_sandbox' | 'card_token_sandbox' | 'netbanking_sandbox';
+
+export const PaymentGatewayModal: React.FC<PaymentGatewayModalProps> = ({
+  order,
+  onClose,
+  onPaid,
+}) => {
+  const [method, setMethod] = useState<PaymentMethod>('upi_sandbox');
+  const [upiHandle, setUpiHandle] = useState('customer@sandboxupi');
+  const [intent, setIntent] = useState<{
+    gatewayOrderId: string;
+    intentToken: string;
+    expiresAt: number;
+  } | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!order) {
+      setIntent(null);
+      setError(null);
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+
+    fetch('/api/payments/create-intent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        orderId: order.id,
+        amount: order.totalAmount,
+        currency: 'INR',
+        customerId: order.customerId,
+        vendorId: order.vendorId,
+      }),
+    })
+      .then(async (res) => {
+        const data = (await res.json()) as {
+          gatewayOrderId?: string;
+          intentToken?: string;
+          expiresAt?: number;
+          error?: string;
+        };
+        if (!res.ok || !data.gatewayOrderId || !data.intentToken || !data.expiresAt) {
+          throw new Error(data.error || 'Could not initialize payment session.');
+        }
+        if (!cancelled) {
+          setIntent({
+            gatewayOrderId: data.gatewayOrderId,
+            intentToken: data.intentToken,
+            expiresAt: data.expiresAt,
+          });
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(err instanceof Error ? err.message : 'Payment gateway error.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [order]);
+
+  if (!order) return null;
+
+  const processPayment = async (sandboxOutcome: 'succeed' | 'fail') => {
+    if (!intent) return;
+    setLoading(true);
+    setError(null);
+
+    try {
+      const verifyRes = await fetch('/api/payments/verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderId: order.id,
+          gatewayOrderId: intent.gatewayOrderId,
+          intentToken: intent.intentToken,
+          expiresAt: intent.expiresAt,
+          amount: order.totalAmount,
+          currency: 'INR',
+          customerId: order.customerId,
+          vendorId: order.vendorId,
+          method,
+          sandboxOutcome,
+        }),
+      });
+
+      const verified = (await verifyRes.json()) as {
+        verified?: boolean;
+        paymentId?: string;
+        gatewayOrderId?: string;
+        gatewayPaymentId?: string;
+        gatewaySignature?: string;
+        amount?: number;
+        currency?: string;
+        method?: string;
+        error?: string;
+      };
+
+      if (!verifyRes.ok || !verified.verified || !verified.paymentId || !verified.gatewaySignature) {
+        setError(verified.error || 'Payment verification failed on server.');
+        setLoading(false);
+        return;
+      }
+
+      const verifiedPaymentId = verified.paymentId;
+      const verifiedSig = verified.gatewaySignature;
+
+      // Atomically verify live stock, decrement stock, record payment ledger, place order, and notify vendor
+      await runTransaction(db, async (tx) => {
+        const productSnaps: Array<{
+          ref: ReturnType<typeof doc>;
+          data: Product;
+          qty: number;
+        }> = [];
+
+        for (const item of order.items) {
+          const pRef = doc(db, 'products', item.productId);
+          const pSnap = await tx.get(pRef);
+          if (!pSnap.exists()) {
+            throw new Error(`"${item.name}" is no longer available in this shop.`);
+          }
+          const pData = pSnap.data() as Product;
+          if (!pData.isAvailable || pData.stock < item.quantity) {
+            throw new Error(
+              `"${item.name}" only has ${pData.stock} left in stock. Please cancel and update your basket.`
+            );
+          }
+          productSnaps.push({ ref: pRef, data: pData, qty: item.quantity });
+        }
+
+        for (const entry of productSnaps) {
+          tx.update(entry.ref, {
+            stock: entry.data.stock - entry.qty,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        const paymentRef = doc(db, 'payments', verifiedPaymentId);
+        tx.set(paymentRef, {
+          id: verifiedPaymentId,
+          orderId: order.id,
+          customerId: order.customerId,
+          vendorId: order.vendorId,
+          amount: order.totalAmount,
+          currency: 'INR',
+          method: verified.method || method,
+          gatewayOrderId: verified.gatewayOrderId,
+          gatewayPaymentId: verified.gatewayPaymentId,
+          gatewaySignature: verifiedSig,
+          status: 'verified',
+          createdAt: serverTimestamp(),
+        });
+
+        const orderRef = doc(db, 'orders', order.id);
+        tx.update(orderRef, {
+          status: 'placed',
+          paymentStatus: 'paid',
+          paymentId: verifiedPaymentId,
+          gatewaySignature: verifiedSig,
+          updatedAt: serverTimestamp(),
+        });
+
+        const notifId = makeId('notif');
+        tx.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          userId: order.vendorOwnerId,
+          title: 'New Paid Order Received',
+          message: `${order.customerName} placed a verified order (${formatINR(order.totalAmount)}) at ${order.vendorName}.`,
+          type: 'order',
+          relatedId: order.id,
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+      }).catch((err) => {
+        if (err instanceof Error && !err.message.includes('Missing or insufficient permissions')) {
+          throw err;
+        }
+        handleFirestoreError(err, OperationType.WRITE, `orders/${order.id}`);
+      });
+
+      onPaid(order.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to complete payment.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-md shadow-2xl overflow-hidden max-h-[92vh] overflow-y-auto pb-safe">
+        <div className="px-5 sm:px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <span className="w-8 h-8 rounded-xl bg-emerald-50 text-[#0C831F] flex items-center justify-center">
+              <Lock className="w-4 h-4" />
+            </span>
+            <h2 className="font-display text-base font-bold text-slate-900">
+              Mohalla Pay · Sandbox Checkout
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-2 text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+            aria-label="Close payment modal"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="p-5 sm:p-6 space-y-5">
+          <div className="p-4 rounded-2xl bg-[#F7F9F8] border border-slate-200 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-xs text-slate-500 truncate">
+                Paying to <span className="font-semibold text-slate-800">{order.vendorName}</span>
+              </div>
+              <div className="text-xs font-mono text-slate-500 mt-0.5 truncate">
+                Order {order.id}
+              </div>
+            </div>
+            <div className="font-mono text-xl font-bold text-[#0C831F] tabular-nums shrink-0">
+              {formatINR(order.totalAmount)}
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-slate-700">
+              Select Sandbox Payment Method (Tokenized — no card details stored)
+            </label>
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                { id: 'upi_sandbox' as const, label: 'UPI Sandbox', icon: Smartphone },
+                { id: 'card_token_sandbox' as const, label: 'Token Card', icon: CreditCard },
+                { id: 'netbanking_sandbox' as const, label: 'Netbanking', icon: Building2 },
+              ].map((opt) => {
+                const Icon = opt.icon;
+                const active = method === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setMethod(opt.id)}
+                    className={`p-3 min-h-[68px] rounded-xl border text-center transition-colors cursor-pointer flex flex-col items-center justify-center ${
+                      active
+                        ? 'border-[#0C831F] bg-emerald-50 text-[#0C831F]'
+                        : 'border-slate-200 text-slate-700 hover:border-slate-300 bg-white'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 mb-1.5" />
+                    <div className="text-[11px] sm:text-xs font-semibold leading-tight">
+                      {opt.label}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {method === 'upi_sandbox' && (
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Sandbox UPI VPA
+              </label>
+              <input
+                type="text"
+                value={upiHandle}
+                onChange={(e) => setUpiHandle(e.target.value)}
+                className="w-full px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+              />
+            </div>
+          )}
+
+          {method === 'card_token_sandbox' && (
+            <div className="p-3.5 rounded-xl bg-[#F7F9F8] border border-slate-200 text-xs text-slate-600 leading-relaxed">
+              Uses single-use gateway test token (<span className="font-mono font-semibold">tok_sandbox_visa</span>). Raw card numbers and CVV are never collected or stored.
+            </div>
+          )}
+
+          {method === 'netbanking_sandbox' && (
+            <div className="p-3.5 rounded-xl bg-[#F7F9F8] border border-slate-200 text-xs text-slate-600 leading-relaxed">
+              Redirects through backend-signed sandbox bank verification token.
+            </div>
+          )}
+
+          {error && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+              {error}
+            </div>
+          )}
+
+          <div className="flex items-start gap-2 text-xs text-slate-500">
+            <ShieldCheck className="w-4 h-4 text-[#0C831F] shrink-0 mt-0.5" />
+            <span>
+              Server verifies amount and HMAC signature before Firestore marks this order as paid.
+            </span>
+          </div>
+
+          <div className="space-y-2 pt-1">
+            <button
+              type="button"
+              disabled={loading || !intent}
+              onClick={() => void processPayment('succeed')}
+              className="w-full inline-flex items-center justify-center gap-2 px-4 min-h-[48px] text-sm font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
+            >
+              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+              Verify &amp; Pay {formatINR(order.totalAmount)}
+            </button>
+            <button
+              type="button"
+              disabled={loading || !intent}
+              onClick={() => void processPayment('fail')}
+              className="w-full px-4 min-h-[40px] text-xs font-semibold text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Test Declined Transaction
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

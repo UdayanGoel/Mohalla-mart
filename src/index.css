@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+:root {
+  --background: oklch(100% 0 0);
+  --foreground: oklch(25% 0.025 155);
+  --primary: oklch(49% 0.135 151);
+  --primary-foreground: oklch(100% 0 0);
+  --secondary: oklch(96.5% 0.017 145);
+  --secondary-foreground: oklch(36% 0.085 150);
+  --muted: oklch(97.5% 0.006 130);
+  --muted-foreground: oklch(54% 0.012 155);
+  --accent: oklch(96% 0.071 98);
+  --accent-foreground: oklch(31% 0.068 151);
+  --card: oklch(100% 0 0);
+  --border: oklch(92.5% 0.012 140);
+  --forest: oklch(30% 0.073 151);
+  --sunshine: oklch(95% 0.12 100);
+  --mint: oklch(94.7% 0.035 149);
+  --peach: oklch(96% 0.038 65);
+  --sky: oklch(96% 0.025 225);
+  --destructive: oklch(57% 0.2 27);
+  --overlay: oklch(20% 0.02 155 / 0.45);
+  --shadow-card: 0 3px 14px oklch(30% 0.03 150 / 0.04);
+  --shadow-float: 0 8px 30px oklch(25% 0.06 150 / 0.14);
+}
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-sans: "DM Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html, body {
+    font-family: var(--font-sans);
+    background-color: var(--background);
+    color: var(--foreground);
+    scroll-behavior: smooth;
+    overflow-x: clip;
+    -webkit-tap-highlight-color: oklch(49% 0.135 151 / 0.12);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .pb-safe {
+    padding-bottom: max(1rem, env(safe-area-inset-bottom));
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+
+  @media (max-width: 639px) {
+    input:not([type="checkbox"]):not([type="radio"]),
+    select,
+    textarea {
+      font-size: 16px;
+    }
+  }
+}
+
+/* Reference Mohalla Mart layout & surface tokens */
+.page-width {
+  max-width: 1360px;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: 16px;
+  padding-right: 16px;
+}
+
+@media (min-width: 640px) {
+  .page-width {
+    padding-left: 24px;
+    padding-right: 24px;
+  }
+}
+
+@media (min-width: 1024px) {
+  .page-width {
+    padding-left: 48px;
+    padding-right: 48px;
+  }
+}
+
+.hero-surface {
+  background: var(--accent);
+  border-radius: 10px;
+  position: relative;
+  overflow: hidden;
+}
+
+.hero-fade-overlay::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    var(--accent) 5%,
+    color-mix(in oklch, var(--accent) 92%, transparent) 46%,
+    color-mix(in oklch, var(--accent) 12%, transparent) 78%,
+    transparent 100%
+  );
+}
+
+@media (min-width: 1024px) {
+  .hero-fade-overlay::after {
+    background: linear-gradient(
+      90deg,
+      var(--accent) 0%,
+      color-mix(in oklch, var(--accent) 88%, transparent) 38%,
+      transparent 62%
+    );
+  }
+}
+
+.category-picture-mint {
+  background: var(--mint);
+}
+.category-picture-peach {
+  background: var(--peach);
+}
+.category-picture-sky {
+  background: var(--sky);
+}
+
+.mm-card-shadow {
+  box-shadow: var(--shadow-card);
+}
+
+.mm-float-shadow {
+  box-shadow: var(--shadow-float);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

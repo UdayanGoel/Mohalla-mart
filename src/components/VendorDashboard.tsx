@@ -1,0 +1,2025 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  Store,
+  Package,
+  ClipboardList,
+  BarChart3,
+  Plus,
+  Minus,
+  Sparkles,
+  Upload,
+  Trash2,
+  Edit3,
+  Check,
+  X,
+  Truck,
+  Loader2,
+  IndianRupee,
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  MapPin,
+} from 'lucide-react';
+import {
+  deleteDoc,
+  doc,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { type User } from 'firebase/auth';
+import {
+  db,
+  handleFirestoreError,
+  makeId,
+  OperationType,
+  uploadMarketplaceImage,
+} from '../lib/firebase';
+import {
+  DEFAULT_CENTER,
+  formatDateTime,
+  formatINR,
+  GENERATED_ASSETS,
+} from '../lib/geo';
+import { seedVendorCatalog } from '../lib/seedMarketplace';
+import {
+  FIELD_LIMITS,
+  MARKET_CATEGORIES,
+  type Order,
+  type Product,
+  type UserProfile,
+  type VendorShop,
+} from '../types/marketplace';
+import { LocationPicker } from './MapsView';
+
+interface VendorDashboardProps {
+  firebaseUser: User;
+  profile: UserProfile;
+  myVendor: VendorShop | null;
+  myProducts: Product[];
+  vendorOrders: Order[];
+  availableDrivers: UserProfile[];
+}
+
+export const VendorDashboard: React.FC<VendorDashboardProps> = ({
+  firebaseUser,
+  profile,
+  myVendor,
+  myProducts,
+  vendorOrders,
+  availableDrivers,
+}) => {
+  const [tab, setTab] = useState<'orders' | 'catalog' | 'shop' | 'analytics'>(
+    myVendor ? 'orders' : 'shop'
+  );
+  const [userPickedTab, setUserPickedTab] = useState(false);
+  const [orderStatusFilter, setOrderStatusFilter] = useState<
+    'all' | 'action' | 'active' | 'closed'
+  >('all');
+
+  useEffect(() => {
+    if (myVendor && !userPickedTab) {
+      setTab('orders');
+    }
+  }, [myVendor, userPickedTab]);
+
+  // Shop form state
+  const [shopName, setShopName] = useState(myVendor?.shopName || '');
+  const [shopCategory, setShopCategory] = useState(
+    myVendor?.category || MARKET_CATEGORIES[0]
+  );
+  const [shopDescription, setShopDescription] = useState(
+    myVendor?.description || ''
+  );
+  const [shopAddress, setShopAddress] = useState(
+    myVendor?.address || 'Shop 12, Main Market Lane'
+  );
+  const [shopNeighborhood, setShopNeighborhood] = useState(
+    myVendor?.neighborhood || profile.neighborhood || DEFAULT_CENTER.neighborhood
+  );
+  const [shopLat, setShopLat] = useState(
+    myVendor?.lat ?? profile.lat ?? DEFAULT_CENTER.lat
+  );
+  const [shopLng, setShopLng] = useState(
+    myVendor?.lng ?? profile.lng ?? DEFAULT_CENTER.lng
+  );
+  const [shopImageUrl, setShopImageUrl] = useState(
+    myVendor?.imageUrl || GENERATED_ASSETS.shopGreens
+  );
+  const [shopIsOpen, setShopIsOpen] = useState(myVendor?.isOpen ?? true);
+  const [savingShop, setSavingShop] = useState(false);
+  const [shopError, setShopError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!myVendor) return;
+    setShopName(myVendor.shopName);
+    setShopCategory(myVendor.category);
+    setShopDescription(myVendor.description || '');
+    setShopAddress(myVendor.address);
+    setShopNeighborhood(myVendor.neighborhood);
+    setShopLat(myVendor.lat);
+    setShopLng(myVendor.lng);
+    setShopImageUrl(myVendor.imageUrl || GENERATED_ASSETS.shopGreens);
+    setShopIsOpen(myVendor.isOpen);
+  }, [myVendor]);
+
+  // Product modal state
+  const [productModalOpen, setProductModalOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<Product | null>(null);
+  const [pName, setPName] = useState('');
+  const [pCategory, setPCategory] = useState<string>(MARKET_CATEGORIES[0]);
+  const [pPrice, setPPrice] = useState('120');
+  const [pUnit, setPUnit] = useState('500g');
+  const [pStock, setPStock] = useState('25');
+  const [pFeatures, setPFeatures] = useState('');
+  const [pDesc, setPDesc] = useState('');
+  const [pImageUrl, setPImageUrl] = useState<string>(
+    GENERATED_ASSETS.productBasket
+  );
+  const [pAvailable, setPAvailable] = useState(true);
+  const [generatingDesc, setGeneratingDesc] = useState(false);
+  const [savingProduct, setSavingProduct] = useState(false);
+  const [uploadingImage, setUploadingImage] = useState(false);
+  const [productError, setProductError] = useState<string | null>(null);
+
+  // Delivery assignment selection per order
+  const [selectedDriverMap, setSelectedDriverMap] = useState<
+    Record<string, string>
+  >({});
+  const [seedingSample, setSeedingSample] = useState(false);
+  const [shopImageSource, setShopImageSource] = useState<string | null>(null);
+  const [productImageSource, setProductImageSource] = useState<string | null>(null);
+  const [catalogCategoryFilter, setCatalogCategoryFilter] = useState<string>('All');
+  const [updatingProductId, setUpdatingProductId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [orderError, setOrderError] = useState<string | null>(null);
+
+  const driverOptions = useMemo(() => [...availableDrivers], [availableDrivers]);
+
+  const filteredMyProducts = useMemo(
+    () =>
+      catalogCategoryFilter === 'All'
+        ? myProducts
+        : myProducts.filter((p) => p.category === catalogCategoryFilter),
+    [myProducts, catalogCategoryFilter]
+  );
+
+  const filteredOrders = useMemo(() => {
+    if (orderStatusFilter === 'all') return vendorOrders;
+    if (orderStatusFilter === 'action') {
+      return vendorOrders.filter(
+        (o) => o.status === 'placed' || o.status === 'accepted'
+      );
+    }
+    if (orderStatusFilter === 'active') {
+      return vendorOrders.filter((o) =>
+        ['preparing', 'ready_for_pickup', 'out_for_delivery'].includes(o.status)
+      );
+    }
+    return vendorOrders.filter((o) =>
+      ['delivered', 'rejected', 'cancelled'].includes(o.status)
+    );
+  }, [vendorOrders, orderStatusFilter]);
+
+  const analytics = useMemo(() => {
+    const paidOrders = vendorOrders.filter(
+      (o) =>
+        o.paymentStatus === 'paid' &&
+        o.status !== 'rejected' &&
+        o.status !== 'cancelled'
+    );
+    const totalRevenue = paidOrders.reduce((s, o) => s + o.subtotal, 0);
+    const deliveredCount = vendorOrders.filter(
+      (o) => o.status === 'delivered'
+    ).length;
+    const activeCount = vendorOrders.filter((o) =>
+      [
+        'placed',
+        'accepted',
+        'preparing',
+        'ready_for_pickup',
+        'out_for_delivery',
+      ].includes(o.status)
+    ).length;
+    const actionNeededCount = vendorOrders.filter(
+      (o) => o.status === 'placed' || o.status === 'accepted'
+    ).length;
+    const lowStockProducts = myProducts.filter((p) => p.stock <= 5);
+
+    const productSales: Record<
+      string,
+      { name: string; qty: number; rev: number }
+    > = {};
+    for (const o of paidOrders) {
+      for (const item of o.items) {
+        const cur = productSales[item.productId] || {
+          name: item.name,
+          qty: 0,
+          rev: 0,
+        };
+        cur.qty += item.quantity;
+        cur.rev += item.price * item.quantity;
+        productSales[item.productId] = cur;
+      }
+    }
+    const topProducts = Object.values(productSales)
+      .sort((a, b) => b.rev - a.rev)
+      .slice(0, 5);
+
+    const stageCounts = [
+      {
+        label: 'New / Accepted',
+        count: vendorOrders.filter((o) =>
+          ['placed', 'accepted'].includes(o.status)
+        ).length,
+        tone: 'bg-amber-500',
+      },
+      {
+        label: 'Preparing & Ready',
+        count: vendorOrders.filter((o) =>
+          ['preparing', 'ready_for_pickup'].includes(o.status)
+        ).length,
+        tone: 'bg-emerald-500',
+      },
+      {
+        label: 'Out for Delivery',
+        count: vendorOrders.filter((o) => o.status === 'out_for_delivery')
+          .length,
+        tone: 'bg-slate-800',
+      },
+      {
+        label: 'Delivered',
+        count: deliveredCount,
+        tone: 'bg-[#0C831F]',
+      },
+    ];
+
+    const categoryInventory = MARKET_CATEGORIES.map((cat) => {
+      const items = myProducts.filter((p) => p.category === cat);
+      return {
+        category: cat,
+        count: items.length,
+        totalStock: items.reduce((sum, p) => sum + p.stock, 0),
+      };
+    }).filter((c) => c.count > 0);
+
+    return {
+      totalRevenue,
+      totalOrders: vendorOrders.length,
+      deliveredCount,
+      activeCount,
+      actionNeededCount,
+      lowStockCount: lowStockProducts.length,
+      lowStockProducts,
+      avgOrderValue: paidOrders.length > 0 ? totalRevenue / paidOrders.length : 0,
+      topProducts,
+      stageCounts,
+      categoryInventory,
+    };
+  }, [vendorOrders, myProducts]);
+
+  const handleSeedSampleCatalog = async () => {
+    setSeedingSample(true);
+    setShopError(null);
+    setCatalogError(null);
+    try {
+      await seedVendorCatalog({
+        ownerUid: firebaseUser.uid,
+        existingVendorId: myVendor?.id,
+        existingVendorName: myVendor?.shopName,
+        lat: myVendor?.lat ?? profile.lat ?? DEFAULT_CENTER.lat,
+        lng: myVendor?.lng ?? profile.lng ?? DEFAULT_CENTER.lng,
+        neighborhood:
+          myVendor?.neighborhood ?? profile.neighborhood ?? DEFAULT_CENTER.neighborhood,
+      });
+      setUserPickedTab(true);
+      setTab('catalog');
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to seed sample catalog.';
+      setShopError(msg);
+      setCatalogError(msg);
+    } finally {
+      setSeedingSample(false);
+    }
+  };
+
+  const handleSaveShop = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = shopName.trim().slice(0, FIELD_LIMITS.SHOP_NAME_MAX);
+    const cleanAddr = shopAddress.trim().slice(0, FIELD_LIMITS.ADDRESS_MAX);
+    const cleanNeigh = shopNeighborhood
+      .trim()
+      .slice(0, FIELD_LIMITS.NEIGHBORHOOD_MAX);
+
+    if (cleanName.length < 2 || cleanAddr.length < 3 || cleanNeigh.length < 2) {
+      setShopError('Please fill in shop name, address, and neighbourhood.');
+      return;
+    }
+
+    setSavingShop(true);
+    setShopError(null);
+    try {
+      const vendorId = myVendor?.id || makeId('shop');
+      if (myVendor) {
+        await updateDoc(doc(db, 'vendors', vendorId), {
+          shopName: cleanName,
+          category: shopCategory,
+          description: shopDescription.trim().slice(0, FIELD_LIMITS.SHOP_DESC_MAX),
+          address: cleanAddr,
+          neighborhood: cleanNeigh,
+          lat: shopLat,
+          lng: shopLng,
+          imageUrl: shopImageUrl,
+          isOpen: shopIsOpen,
+          deliveryRadiusKm: 10,
+          updatedAt: serverTimestamp(),
+        }).catch((err) =>
+          handleFirestoreError(err, OperationType.UPDATE, `vendors/${vendorId}`)
+        );
+      } else {
+        await setDoc(doc(db, 'vendors', vendorId), {
+          id: vendorId,
+          ownerId: firebaseUser.uid,
+          shopName: cleanName,
+          category: shopCategory,
+          description: shopDescription.trim().slice(0, FIELD_LIMITS.SHOP_DESC_MAX),
+          address: cleanAddr,
+          neighborhood: cleanNeigh,
+          lat: shopLat,
+          lng: shopLng,
+          imageUrl: shopImageUrl,
+          isOpen: shopIsOpen,
+          deliveryRadiusKm: 10,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch((err) =>
+          handleFirestoreError(err, OperationType.CREATE, `vendors/${vendorId}`)
+        );
+      }
+      setTab('catalog');
+    } catch (err) {
+      setShopError(err instanceof Error ? err.message : 'Failed to save shop.');
+    } finally {
+      setSavingShop(false);
+    }
+  };
+
+  const openProductModal = (prod?: Product) => {
+    setProductError(null);
+    setProductImageSource(null);
+    setPFeatures('');
+    if (prod) {
+      setEditingProduct(prod);
+      setPName(prod.name);
+      setPCategory(prod.category);
+      setPPrice(String(prod.price));
+      setPUnit(prod.unit);
+      setPStock(String(prod.stock));
+      setPDesc(prod.description || '');
+      setPImageUrl(prod.imageUrl || GENERATED_ASSETS.productBasket);
+      setPAvailable(prod.isAvailable);
+    } else {
+      setEditingProduct(null);
+      setPName('');
+      setPCategory(myVendor?.category || MARKET_CATEGORIES[0]);
+      setPPrice('120');
+      setPUnit('500g');
+      setPStock('25');
+      setPDesc('');
+      setPImageUrl(GENERATED_ASSETS.productBasket);
+      setPAvailable(true);
+    }
+    setProductModalOpen(true);
+  };
+
+  const handleGenerateAiDescription = async () => {
+    if (!pName.trim()) {
+      setProductError('Enter a product name first so AI can write a description.');
+      return;
+    }
+    setGeneratingDesc(true);
+    setProductError(null);
+    try {
+      const res = await fetch('/api/ai/describe-product', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          productName: pName,
+          category: pCategory,
+          features: pFeatures,
+          unit: pUnit,
+          price: Number(pPrice) || 0,
+          shopName: myVendor?.shopName,
+        }),
+      });
+      const data = (await res.json()) as { description?: string; error?: string };
+      if (!res.ok || !data.description) {
+        setProductError(data.error || 'Could not generate description.');
+        return;
+      }
+      setPDesc(data.description);
+    } catch {
+      setProductError('Failed to connect to Gemini AI service.');
+    } finally {
+      setGeneratingDesc(false);
+    }
+  };
+
+  const handleSaveProduct = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!myVendor) return;
+
+    const priceNum = Number(pPrice);
+    const stockNum = Math.floor(Number(pStock));
+    if (
+      pName.trim().length < 2 ||
+      !Number.isFinite(priceNum) ||
+      priceNum <= 0 ||
+      priceNum > 1000000 ||
+      !Number.isFinite(stockNum) ||
+      stockNum < 0 ||
+      stockNum > 100000
+    ) {
+      setProductError(
+        'Enter a valid product name, price (₹0.01–₹10,00,000), and stock (0–1,00,000).'
+      );
+      return;
+    }
+
+    setSavingProduct(true);
+    setProductError(null);
+    try {
+      const productId = editingProduct?.id || makeId('prod');
+      if (editingProduct) {
+        await updateDoc(doc(db, 'products', productId), {
+          name: pName.trim().slice(0, FIELD_LIMITS.PRODUCT_NAME_MAX),
+          description: pDesc.trim().slice(0, FIELD_LIMITS.PRODUCT_DESC_MAX),
+          category: pCategory,
+          price: Math.round(priceNum * 100) / 100,
+          unit: pUnit.trim().slice(0, FIELD_LIMITS.UNIT_MAX) || 'unit',
+          stock: stockNum,
+          imageUrl: pImageUrl,
+          isAvailable: pAvailable,
+          updatedAt: serverTimestamp(),
+        }).catch((err) =>
+          handleFirestoreError(err, OperationType.UPDATE, `products/${productId}`)
+        );
+      } else {
+        await setDoc(doc(db, 'products', productId), {
+          id: productId,
+          vendorId: myVendor.id,
+          vendorOwnerId: firebaseUser.uid,
+          vendorName: myVendor.shopName,
+          name: pName.trim().slice(0, FIELD_LIMITS.PRODUCT_NAME_MAX),
+          description: pDesc.trim().slice(0, FIELD_LIMITS.PRODUCT_DESC_MAX),
+          category: pCategory,
+          price: Math.round(priceNum * 100) / 100,
+          unit: pUnit.trim().slice(0, FIELD_LIMITS.UNIT_MAX) || 'unit',
+          stock: stockNum,
+          imageUrl: pImageUrl,
+          isAvailable: pAvailable,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch((err) =>
+          handleFirestoreError(err, OperationType.CREATE, `products/${productId}`)
+        );
+      }
+      setProductModalOpen(false);
+    } catch (err) {
+      setProductError(err instanceof Error ? err.message : 'Failed to save product.');
+    } finally {
+      setSavingProduct(false);
+    }
+  };
+
+  const handleDeleteProduct = async (productId: string) => {
+    setUpdatingProductId(productId);
+    setCatalogError(null);
+    try {
+      await deleteDoc(doc(db, 'products', productId));
+      setConfirmDeleteId(null);
+    } catch (err) {
+      console.error('Delete product failed:', err);
+      setCatalogError(
+        err instanceof Error ? err.message : 'Unable to delete product.'
+      );
+    } finally {
+      setUpdatingProductId(null);
+    }
+  };
+
+  const handleQuickAdjustStock = async (prod: Product, delta: number) => {
+    const nextStock = Math.max(0, Math.min(100000, prod.stock + delta));
+    if (nextStock === prod.stock) return;
+    setUpdatingProductId(prod.id);
+    setCatalogError(null);
+    try {
+      await updateDoc(doc(db, 'products', prod.id), {
+        stock: nextStock,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.error('Quick stock update failed:', err);
+      setCatalogError('Unable to update stock right now.');
+    } finally {
+      setUpdatingProductId(null);
+    }
+  };
+
+  const handleToggleProductAvailability = async (prod: Product) => {
+    setUpdatingProductId(prod.id);
+    setCatalogError(null);
+    try {
+      await updateDoc(doc(db, 'products', prod.id), {
+        isAvailable: !prod.isAvailable,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      console.error('Toggle product availability failed:', err);
+      setCatalogError('Unable to update product availability.');
+    } finally {
+      setUpdatingProductId(null);
+    }
+  };
+
+  const handleUpdateOrderStatus = async (
+    order: Order,
+    nextStatus: 'accepted' | 'preparing' | 'rejected'
+  ) => {
+    if (busyOrderId === order.id) return;
+    setBusyOrderId(order.id);
+    setOrderError(null);
+    try {
+      if (nextStatus === 'rejected' && order.paymentStatus === 'paid') {
+        await runTransaction(db, async (tx) => {
+          const restockRefs: Array<{
+            ref: ReturnType<typeof doc>;
+            stock: number;
+            qty: number;
+          }> = [];
+          for (const item of order.items) {
+            const pRef = doc(db, 'products', item.productId);
+            const pSnap = await tx.get(pRef);
+            if (pSnap.exists()) {
+              const pData = pSnap.data() as Product;
+              restockRefs.push({
+                ref: pRef,
+                stock: pData.stock,
+                qty: item.quantity,
+              });
+            }
+          }
+          for (const r of restockRefs) {
+            tx.update(r.ref, {
+              stock: Math.min(100000, r.stock + r.qty),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          tx.update(doc(db, 'orders', order.id), {
+            status: 'rejected',
+            updatedAt: serverTimestamp(),
+          });
+          const notifId = makeId('notif');
+          tx.set(doc(db, 'notifications', notifId), {
+            id: notifId,
+            userId: order.customerId,
+            title: 'Order Rejected',
+            message: `${order.vendorName} marked your order ${order.id} as rejected and restored stock.`,
+            type: 'order',
+            relatedId: order.id,
+            isRead: false,
+            createdAt: serverTimestamp(),
+          });
+        });
+        return;
+      }
+
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'orders', order.id), {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
+      });
+      const notifId = makeId('notif');
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        userId: order.customerId,
+        title: `Order ${nextStatus === 'rejected' ? 'Rejected' : 'Updated'}`,
+        message: `${order.vendorName} marked your order ${order.id} as ${nextStatus.replace(/_/g, ' ')}.`,
+        type: 'order',
+        relatedId: order.id,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } catch (err) {
+      console.error('Update order status failed:', err);
+      setOrderError(
+        err instanceof Error ? err.message : 'Unable to update order status.'
+      );
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
+  const handleDispatchDelivery = async (order: Order) => {
+    if (!myVendor || driverOptions.length === 0 || busyOrderId === order.id) return;
+    if (order.deliveryPartnerId) return;
+    const driverUid = selectedDriverMap[order.id] || driverOptions[0].uid;
+    const driver = driverOptions.find((d) => d.uid === driverUid);
+    if (!driver) return;
+    const driverName = driver.displayName || 'Local Delivery Partner';
+
+    setBusyOrderId(order.id);
+    setOrderError(null);
+    try {
+      const deliveryId = makeId('del');
+      const batch = writeBatch(db);
+
+      batch.update(doc(db, 'orders', order.id), {
+        status: 'ready_for_pickup',
+        deliveryPartnerId: driverUid,
+        deliveryPartnerName: driverName,
+        updatedAt: serverTimestamp(),
+      });
+
+      batch.set(doc(db, 'deliveries', deliveryId), {
+        id: deliveryId,
+        orderId: order.id,
+        vendorId: myVendor.id,
+        vendorOwnerId: firebaseUser.uid,
+        vendorName: myVendor.shopName,
+        vendorAddress: myVendor.address,
+        vendorLat: myVendor.lat,
+        vendorLng: myVendor.lng,
+        customerId: order.customerId,
+        customerName: order.customerName,
+        customerAddress: order.deliveryAddress,
+        customerLat: order.deliveryLat ?? myVendor.lat,
+        customerLng: order.deliveryLng ?? myVendor.lng,
+        customerPhone: order.customerPhone || '',
+        deliveryPartnerId: driverUid,
+        deliveryPartnerName: driverName,
+        status: 'assigned',
+        payoutAmount: order.deliveryFee || 25,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      const nCust = makeId('notif');
+      batch.set(doc(db, 'notifications', nCust), {
+        id: nCust,
+        userId: order.customerId,
+        title: 'Order Ready & Rider Assigned',
+        message: `${driverName} has been assigned to deliver your order from ${myVendor.shopName}.`,
+        type: 'delivery',
+        relatedId: order.id,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+
+      const nDriver = makeId('notif');
+      batch.set(doc(db, 'notifications', nDriver), {
+        id: nDriver,
+        userId: driverUid,
+        title: 'New Delivery Assignment',
+        message: `Pickup from ${myVendor.shopName} (${myVendor.address}) to ${order.deliveryAddress}.`,
+        type: 'delivery',
+        relatedId: deliveryId,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+    } catch (err) {
+      console.error('Dispatch delivery failed:', err);
+      setOrderError(
+        err instanceof Error ? err.message : 'Unable to dispatch delivery.'
+      );
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+      {/* Storefront Command Header & Workspace Tabs */}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xs space-y-4">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-start sm:items-center gap-3.5 min-w-0">
+            <div className="w-12 h-12 rounded-xl overflow-hidden border border-slate-200 bg-emerald-50 shrink-0 flex items-center justify-center">
+              {myVendor?.imageUrl ? (
+                <img
+                  src={myVendor.imageUrl}
+                  alt={myVendor.shopName}
+                  referrerPolicy="no-referrer"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <Store className="w-5 h-5 text-[#0C831F]" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="font-semibold text-[#0C831F]">
+                  Vendor Business Workspace
+                </span>
+                {myVendor && (
+                  <>
+                    <span className="text-slate-300" aria-hidden="true">·</span>
+                    <span
+                      className={`font-semibold ${
+                        myVendor.isOpen ? 'text-[#0C831F]' : 'text-slate-500'
+                      }`}
+                    >
+                      {myVendor.isOpen ? 'Store Open' : 'Store Closed'}
+                    </span>
+                    <span className="text-slate-300 hidden sm:inline" aria-hidden="true">·</span>
+                    <span className="text-slate-500 hidden sm:inline truncate">
+                      {myVendor.neighborhood}
+                    </span>
+                  </>
+                )}
+              </div>
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 mt-0.5 truncate">
+                {myVendor ? myVendor.shopName : 'Launch Your Neighbourhood Shop'}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1 p-1 bg-[#F7F9F8] border border-slate-200 rounded-xl overflow-x-auto no-scrollbar">
+            {[
+              { id: 'orders' as const, label: `Orders (${vendorOrders.length})`, icon: ClipboardList },
+              { id: 'catalog' as const, label: `Products (${myProducts.length})`, icon: Package },
+              { id: 'shop' as const, label: 'Shop Profile', icon: Store },
+              { id: 'analytics' as const, label: 'Analytics', icon: BarChart3 },
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    setUserPickedTab(true);
+                    setTab(item.id);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#0C831F] text-white shadow-2xs'
+                      : 'text-slate-600 hover:text-slate-900 hover:bg-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Persistent Business KPI Summary Strip */}
+      {myVendor && (
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500">Verified Sales</span>
+              <span className="w-8 h-8 rounded-lg bg-emerald-50 text-[#0C831F] flex items-center justify-center shrink-0">
+                <IndianRupee className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="font-mono text-xl sm:text-2xl font-bold text-slate-900 mt-2 tabular-nums">
+              {formatINR(analytics.totalRevenue)}
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+              Avg basket {formatINR(Math.round(analytics.avgOrderValue))}
+            </div>
+          </div>
+
+          <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500">Active Orders</span>
+              <span
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                  analytics.actionNeededCount > 0
+                    ? 'bg-amber-50 text-amber-700'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                <Clock className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="font-mono text-xl sm:text-2xl font-bold text-slate-900 mt-2 tabular-nums">
+              {analytics.activeCount}
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+              {analytics.actionNeededCount} waiting vendor action
+            </div>
+          </div>
+
+          <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500">Completed</span>
+              <span className="w-8 h-8 rounded-lg bg-emerald-50 text-[#0C831F] flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="font-mono text-xl sm:text-2xl font-bold text-slate-900 mt-2 tabular-nums">
+              {analytics.deliveredCount}
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+              Out of {analytics.totalOrders} total orders
+            </div>
+          </div>
+
+          <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-slate-500">Low Stock Items</span>
+              <span
+                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                  analytics.lowStockCount > 0
+                    ? 'bg-amber-50 text-amber-700'
+                    : 'bg-emerald-50 text-[#0C831F]'
+                }`}
+              >
+                <AlertTriangle className="w-4 h-4" />
+              </span>
+            </div>
+            <div className="font-mono text-xl sm:text-2xl font-bold text-slate-900 mt-2 tabular-nums">
+              {analytics.lowStockCount}
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+              {myProducts.length} total SKUs listed
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!myVendor && tab !== 'shop' && (
+        <div className="space-y-3">
+          {shopError && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+              {shopError}
+            </div>
+          )}
+          <div className="p-6 sm:p-8 rounded-2xl border border-emerald-200 bg-emerald-50/50 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                Create your storefront to start selling
+              </h2>
+              <p className="text-sm text-slate-600 mt-1">
+                Set up your shop profile manually or seed a ready-made sample storefront &amp; products in Firestore.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2.5 shrink-0 w-full sm:w-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  setUserPickedTab(true);
+                  setTab('shop');
+                }}
+                className="flex-1 sm:flex-initial px-4 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer"
+              >
+                Setup Shop Form
+              </button>
+              <button
+                type="button"
+                disabled={seedingSample}
+                onClick={() => void handleSeedSampleCatalog()}
+                className="flex-1 sm:flex-initial px-4 min-h-[42px] text-xs font-semibold text-amber-950 bg-[#F8CB46] hover:bg-amber-300 rounded-xl cursor-pointer disabled:opacity-50"
+              >
+                {seedingSample ? 'Publishing...' : 'Seed Sample Shop & Products'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 1: ORDERS */}
+      {tab === 'orders' && myVendor && (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5">
+              {[
+                { key: 'all' as const, label: `All (${vendorOrders.length})` },
+                {
+                  key: 'action' as const,
+                  label: `Action Needed (${analytics.actionNeededCount})`,
+                },
+                {
+                  key: 'active' as const,
+                  label: `In Progress (${
+                    vendorOrders.filter((o) =>
+                      ['preparing', 'ready_for_pickup', 'out_for_delivery'].includes(
+                        o.status
+                      )
+                    ).length
+                  })`,
+                },
+                {
+                  key: 'closed' as const,
+                  label: `Completed / Closed (${
+                    vendorOrders.filter((o) =>
+                      ['delivered', 'rejected', 'cancelled'].includes(o.status)
+                    ).length
+                  })`,
+                },
+              ].map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setOrderStatusFilter(f.key)}
+                  className={`px-3.5 min-h-[38px] text-xs font-semibold rounded-xl whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    orderStatusFilter === f.key
+                      ? 'bg-slate-900 text-white'
+                      : 'bg-white border border-slate-200 text-slate-600 hover:border-slate-300'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {orderError && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-2 text-xs text-red-700">
+              <span>{orderError}</span>
+              <button
+                type="button"
+                onClick={() => setOrderError(null)}
+                className="underline font-medium cursor-pointer shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {filteredOrders.length === 0 ? (
+            <div className="p-10 rounded-2xl border border-slate-200 bg-white text-center space-y-2">
+              <ClipboardList className="w-8 h-8 text-slate-400 mx-auto" />
+              <p className="text-sm font-medium text-slate-700">
+                {vendorOrders.length === 0
+                  ? 'No incoming orders yet. Orders placed by customers appear here immediately.'
+                  : 'No orders match this status filter.'}
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              {filteredOrders.map((order) => (
+                <div
+                  key={order.id}
+                  className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 space-y-4 shadow-2xs"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+                        <span className="font-mono text-slate-700">{order.id}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{formatDateTime(order.createdAt)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span
+                          className={
+                            order.paymentStatus === 'paid'
+                              ? 'text-[#0C831F] font-semibold'
+                              : 'text-amber-700 font-semibold'
+                          }
+                        >
+                          {order.paymentStatus === 'paid'
+                            ? 'Paid · Verified'
+                            : 'Awaiting Payment'}
+                        </span>
+                      </div>
+                      <h3 className="font-display text-base font-bold text-slate-900 mt-1">
+                        {order.customerName}
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-0.5 flex items-start gap-1.5">
+                        <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                        <span>
+                          {order.deliveryAddress}
+                          {order.customerPhone ? ` · ${order.customerPhone}` : ''}
+                        </span>
+                      </p>
+                    </div>
+
+                    <div className="text-left sm:text-right shrink-0">
+                      <div className="font-mono text-lg font-bold text-slate-900 tabular-nums">
+                        {formatINR(order.totalAmount)}
+                      </div>
+                      <div className="text-xs font-semibold capitalize text-[#0C831F]">
+                        {order.status.replace(/_/g, ' ')}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-[#F7F9F8] border border-slate-200/70 p-3 text-xs text-slate-700 space-y-1.5">
+                    {order.items.map((it, i) => (
+                      <div key={i} className="flex justify-between gap-3 tabular-nums">
+                        <span className="font-medium text-slate-800">
+                          {it.quantity} × {it.name}{' '}
+                          <span className="text-slate-500 font-normal">({it.unit})</span>
+                        </span>
+                        <span className="font-mono font-semibold text-slate-900 shrink-0">
+                          {formatINR(it.price * it.quantity)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+                    {order.status === 'placed' && (
+                      <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                        <button
+                          type="button"
+                          disabled={busyOrderId === order.id}
+                          onClick={() => void handleUpdateOrderStatus(order, 'accepted')}
+                          className="flex-1 sm:flex-initial inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          {busyOrderId === order.id ? 'Updating...' : 'Accept Order'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busyOrderId === order.id}
+                          onClick={() => void handleUpdateOrderStatus(order, 'rejected')}
+                          className="px-4 min-h-[42px] text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-xl cursor-pointer disabled:opacity-50"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+
+                    {order.status === 'accepted' && (
+                      <button
+                        type="button"
+                        disabled={busyOrderId === order.id}
+                        onClick={() => void handleUpdateOrderStatus(order, 'preparing')}
+                        className="w-full sm:w-auto px-4 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50"
+                      >
+                        {busyOrderId === order.id ? 'Updating...' : 'Start Preparing Order'}
+                      </button>
+                    )}
+
+                    {(order.status === 'preparing' ||
+                      (order.status === 'ready_for_pickup' &&
+                        !order.deliveryPartnerId)) && (
+                      driverOptions.length === 0 ? (
+                        <div className="text-xs text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 w-full">
+                          No registered Delivery Partners are currently online. Ask a Delivery Partner to sign in and toggle Online to dispatch.
+                        </div>
+                      ) : (
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-2 w-full sm:w-auto">
+                          <select
+                            value={
+                              selectedDriverMap[order.id] || driverOptions[0]?.uid || ''
+                            }
+                            onChange={(e) =>
+                              setSelectedDriverMap((prev) => ({
+                                ...prev,
+                                [order.id]: e.target.value,
+                              }))
+                            }
+                            className="px-3 min-h-[42px] text-xs border border-slate-300 rounded-xl bg-white"
+                          >
+                            {driverOptions.map((drv) => (
+                              <option key={drv.uid} value={drv.uid}>
+                                {drv.displayName}
+                                {drv.vehicleType ? ` · ${drv.vehicleType}` : ''}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            disabled={busyOrderId === order.id}
+                            onClick={() => void handleDispatchDelivery(order)}
+                            className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl cursor-pointer disabled:opacity-50"
+                          >
+                            <Truck className="w-3.5 h-3.5" />
+                            {busyOrderId === order.id
+                              ? 'Dispatching...'
+                              : 'Ready & Dispatch Delivery'}
+                          </button>
+                        </div>
+                      )
+                    )}
+
+                    {order.deliveryPartnerName && (
+                      <span className="text-xs text-[#0C831F] font-semibold">
+                        Assigned Rider: {order.deliveryPartnerName}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2: PRODUCT CATALOG */}
+      {tab === 'catalog' && myVendor && (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                Product Inventory ({filteredMyProducts.length})
+              </h2>
+              <select
+                value={catalogCategoryFilter}
+                onChange={(e) => setCatalogCategoryFilter(e.target.value)}
+                className="px-3 min-h-[38px] text-xs border border-slate-200 rounded-xl bg-white text-slate-700"
+                aria-label="Filter inventory by category"
+              >
+                <option value="All">All Categories</option>
+                {MARKET_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {myProducts.length === 0 && (
+                <button
+                  type="button"
+                  disabled={seedingSample}
+                  onClick={() => void handleSeedSampleCatalog()}
+                  className="px-3.5 min-h-[42px] text-xs font-semibold text-amber-950 bg-[#F8CB46] hover:bg-amber-300 rounded-xl cursor-pointer"
+                >
+                  {seedingSample ? 'Seeding...' : 'Seed 8 Sample Products'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => openProductModal()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer shadow-2xs"
+              >
+                <Plus className="w-4 h-4" />
+                Add Product
+              </button>
+            </div>
+          </div>
+
+          {catalogError && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-2 text-xs text-red-700">
+              <span>{catalogError}</span>
+              <button
+                type="button"
+                onClick={() => setCatalogError(null)}
+                className="underline font-medium cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
+          {filteredMyProducts.length === 0 ? (
+            <div className="p-10 rounded-2xl border border-slate-200 bg-white text-center text-sm text-slate-500">
+              {myProducts.length === 0
+                ? 'No products yet. Add your first product or seed sample items to go live.'
+                : 'No products in this category.'}
+            </div>
+          ) : (
+            <>
+              {/* Desktop Business Table */}
+              <div className="hidden md:block overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-[#F7F9F8] border-b border-slate-200 text-xs text-slate-600">
+                    <tr>
+                      <th className="py-3.5 px-4 font-semibold">Product</th>
+                      <th className="py-3.5 px-4 font-semibold">Category</th>
+                      <th className="py-3.5 px-4 font-semibold text-right">Price</th>
+                      <th className="py-3.5 px-4 font-semibold text-right">Stock</th>
+                      <th className="py-3.5 px-4 font-semibold">Status</th>
+                      <th className="py-3.5 px-4 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredMyProducts.map((p) => (
+                      <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
+                        <td className="py-3 px-4">
+                          <div className="flex items-center gap-3">
+                            <img
+                              src={p.imageUrl || GENERATED_ASSETS.productBasket}
+                              alt={p.name}
+                              referrerPolicy="no-referrer"
+                              className="w-11 h-11 rounded-lg object-cover border border-slate-200 shrink-0"
+                            />
+                            <div>
+                              <div className="font-semibold text-slate-900">{p.name}</div>
+                              <div className="text-xs text-slate-500">{p.unit}</div>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600">
+                          {p.category}
+                        </td>
+                        <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                          {formatINR(p.price)}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center justify-end gap-1.5 font-mono tabular-nums">
+                            <button
+                              type="button"
+                              disabled={updatingProductId === p.id || p.stock <= 0}
+                              onClick={() => void handleQuickAdjustStock(p, -1)}
+                              className="w-7 h-7 rounded-lg border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                              title="Decrease stock by 1"
+                              aria-label="Decrease stock"
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span
+                              className={`w-8 text-center text-xs font-semibold ${
+                                p.stock <= 5 ? 'text-amber-700' : 'text-slate-900'
+                              }`}
+                            >
+                              {p.stock}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={updatingProductId === p.id}
+                              onClick={() => void handleQuickAdjustStock(p, 1)}
+                              className="w-7 h-7 rounded-lg border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                              title="Increase stock by 1"
+                              aria-label="Increase stock"
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 text-xs">
+                          <button
+                            type="button"
+                            disabled={updatingProductId === p.id}
+                            onClick={() => void handleToggleProductAvailability(p)}
+                            className={`underline font-semibold cursor-pointer disabled:opacity-50 ${
+                              p.isAvailable && p.stock > 0
+                                ? 'text-[#0C831F]'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {p.isAvailable
+                              ? p.stock > 0
+                                ? 'Listed'
+                                : 'Out of Stock'
+                              : 'Paused'}
+                          </button>
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openProductModal(p)}
+                              className="p-2 text-slate-500 hover:text-[#0C831F] hover:bg-emerald-50 rounded-lg cursor-pointer"
+                              title="Edit product"
+                              aria-label={`Edit ${p.name}`}
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                            {confirmDeleteId === p.id ? (
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={updatingProductId === p.id}
+                                  onClick={() => void handleDeleteProduct(p.id)}
+                                  className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-50"
+                                >
+                                  {updatingProductId === p.id ? 'Deleting...' : 'Confirm'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  className="px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteId(p.id)}
+                                className="p-2 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                                title="Delete product"
+                                aria-label={`Delete ${p.name}`}
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Mobile Touch-Friendly Inventory Cards */}
+              <div className="md:hidden space-y-3">
+                {filteredMyProducts.map((p) => (
+                  <div
+                    key={p.id}
+                    className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-2xs"
+                  >
+                    <div className="flex items-start gap-3">
+                      <img
+                        src={p.imageUrl || GENERATED_ASSETS.productBasket}
+                        alt={p.name}
+                        referrerPolicy="no-referrer"
+                        className="w-14 h-14 rounded-xl object-cover border border-slate-200 shrink-0"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-start justify-between gap-2">
+                          <h3 className="font-semibold text-sm text-slate-900 line-clamp-2">
+                            {p.name}
+                          </h3>
+                          <span className="font-mono text-sm font-bold text-slate-900 tabular-nums shrink-0">
+                            {formatINR(p.price)}
+                          </span>
+                        </div>
+                        <p className="text-xs text-slate-500 mt-0.5">
+                          {p.unit} · {p.category}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                      <div className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                        <span className="text-xs font-sans text-slate-500 mr-1">
+                          Stock:
+                        </span>
+                        <button
+                          type="button"
+                          disabled={updatingProductId === p.id || p.stock <= 0}
+                          onClick={() => void handleQuickAdjustStock(p, -1)}
+                          className="w-8 h-8 rounded-lg border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                          aria-label="Decrease stock"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <span
+                          className={`w-8 text-center text-xs font-bold ${
+                            p.stock <= 5 ? 'text-amber-700' : 'text-slate-900'
+                          }`}
+                        >
+                          {p.stock}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={updatingProductId === p.id}
+                          onClick={() => void handleQuickAdjustStock(p, 1)}
+                          className="w-8 h-8 rounded-lg border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                          aria-label="Increase stock"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={updatingProductId === p.id}
+                        onClick={() => void handleToggleProductAvailability(p)}
+                        className={`px-3 min-h-[36px] text-xs font-semibold rounded-lg border cursor-pointer disabled:opacity-50 ${
+                          p.isAvailable && p.stock > 0
+                            ? 'border-emerald-200 bg-emerald-50 text-[#0C831F]'
+                            : 'border-slate-200 bg-slate-100 text-slate-600'
+                        }`}
+                      >
+                        {p.isAvailable
+                          ? p.stock > 0
+                            ? 'Listed'
+                            : 'Out of Stock'
+                          : 'Paused'}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openProductModal(p)}
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Edit Details
+                      </button>
+                      {confirmDeleteId === p.id ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={updatingProductId === p.id}
+                            onClick={() => void handleDeleteProduct(p.id)}
+                            className="px-3 min-h-[40px] text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer disabled:opacity-50"
+                          >
+                            {updatingProductId === p.id ? 'Deleting...' : 'Confirm'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="px-3 min-h-[40px] text-xs font-medium text-slate-600 bg-slate-100 rounded-xl cursor-pointer"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(p.id)}
+                          className="px-3.5 min-h-[40px] inline-flex items-center justify-center gap-1 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-xl cursor-pointer"
+                          aria-label={`Delete ${p.name}`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* TAB 3: SHOP PROFILE */}
+      {tab === 'shop' && (
+        <form
+          onSubmit={handleSaveShop}
+          className="max-w-4xl rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5 shadow-2xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                {myVendor ? 'Edit Storefront Profile' : 'Register Neighbourhood Storefront'}
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Customers discover your shop by category, photo, and pin coordinates.
+              </p>
+            </div>
+            {!myVendor && (
+              <button
+                type="button"
+                disabled={seedingSample}
+                onClick={() => void handleSeedSampleCatalog()}
+                className="px-4 min-h-[40px] text-xs font-semibold text-amber-950 bg-[#F8CB46] hover:bg-amber-300 rounded-xl cursor-pointer"
+              >
+                {seedingSample ? 'Publishing...' : 'Quick Seed Sample Shop'}
+              </button>
+            )}
+          </div>
+
+          {shopError && (
+            <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+              {shopError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Shop Name *
+              </label>
+              <input
+                type="text"
+                required
+                maxLength={FIELD_LIMITS.SHOP_NAME_MAX}
+                value={shopName}
+                onChange={(e) => setShopName(e.target.value)}
+                placeholder="e.g. Sharma Fresh Grocers"
+                className="w-full px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Primary Category *
+              </label>
+              <select
+                value={shopCategory}
+                onChange={(e) => setShopCategory(e.target.value)}
+                className="w-full px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+              >
+                {MARKET_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              About Your Shop
+            </label>
+            <textarea
+              rows={3}
+              maxLength={FIELD_LIMITS.SHOP_DESC_MAX}
+              value={shopDescription}
+              onChange={(e) => setShopDescription(e.target.value)}
+              placeholder="Tell neighbours what makes your shop special..."
+              className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              Shop Photo
+            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              <img
+                src={shopImageUrl}
+                alt="Shop preview"
+                referrerPolicy="no-referrer"
+                className="w-32 h-22 rounded-xl object-cover border border-slate-200"
+              />
+              <div className="space-y-2">
+                <label className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  {uploadingImage ? 'Uploading...' : 'Upload Shop Image'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setUploadingImage(true);
+                      try {
+                        const url = await uploadMarketplaceImage(
+                          file,
+                          'shops',
+                          firebaseUser.uid,
+                          (provider) =>
+                            setShopImageSource(
+                              provider === 'firebase_storage'
+                                ? 'Uploaded to Firebase Storage'
+                                : 'Saved (compressed image fallback)'
+                            )
+                        );
+                        setShopImageUrl(url);
+                      } catch (err) {
+                        setShopError(
+                          err instanceof Error ? err.message : 'Image upload failed'
+                        );
+                      } finally {
+                        setUploadingImage(false);
+                      }
+                    }}
+                  />
+                </label>
+                {shopImageSource && (
+                  <p className="text-[11px] text-[#0C831F] font-medium">
+                    {shopImageSource}
+                  </p>
+                )}
+                <div className="flex gap-3">
+                  {[
+                    { label: 'Produce Preset', url: GENERATED_ASSETS.shopGreens },
+                    { label: 'Bakery Preset', url: GENERATED_ASSETS.shopBakery },
+                  ].map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => setShopImageUrl(preset.url)}
+                      className="text-xs font-medium text-[#0C831F] underline cursor-pointer"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+              Shop Location &amp; Map Coordinates
+            </label>
+            <LocationPicker
+              address={shopAddress}
+              neighborhood={shopNeighborhood}
+              lat={shopLat}
+              lng={shopLng}
+              onChange={(next) => {
+                setShopAddress(next.address);
+                setShopNeighborhood(next.neighborhood);
+                setShopLat(next.lat);
+                setShopLng(next.lng);
+              }}
+            />
+          </div>
+
+          <label className="flex items-center gap-2.5 text-sm font-medium text-slate-800 cursor-pointer min-h-[40px]">
+            <input
+              type="checkbox"
+              checked={shopIsOpen}
+              onChange={(e) => setShopIsOpen(e.target.checked)}
+              className="w-4 h-4 accent-[#0C831F] rounded"
+            />
+            <span>Storefront is currently open for orders</span>
+          </label>
+
+          <div className="pt-3 border-t border-slate-100 flex justify-end">
+            <button
+              type="submit"
+              disabled={savingShop}
+              className="w-full sm:w-auto px-6 min-h-[44px] text-sm font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50"
+            >
+              {savingShop ? 'Saving Storefront...' : 'Save Shop Profile'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* TAB 4: ANALYTICS */}
+      {tab === 'analytics' && (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            {/* Top Selling Products */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-4 shadow-2xs">
+              <div className="flex items-center justify-between">
+                <h3 className="font-display text-base font-bold text-slate-900">
+                  Top Selling Products
+                </h3>
+                <span className="text-xs text-slate-500">By verified revenue</span>
+              </div>
+              {analytics.topProducts.length === 0 ? (
+                <p className="text-sm text-slate-500 py-6 text-center">
+                  Sales breakdown will appear here once customers complete paid orders.
+                </p>
+              ) : (
+                <div className="space-y-3.5">
+                  {analytics.topProducts.map((tp) => {
+                    const pct =
+                      analytics.totalRevenue > 0
+                        ? Math.round((tp.rev / analytics.totalRevenue) * 100)
+                        : 0;
+                    return (
+                      <div key={tp.name} className="space-y-1.5">
+                        <div className="flex justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-900 truncate">
+                            {tp.name}
+                          </span>
+                          <span className="font-mono text-slate-600 tabular-nums shrink-0">
+                            {tp.qty} sold · {formatINR(tp.rev)} ({pct}%)
+                          </span>
+                        </div>
+                        <div className="h-2.5 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full bg-[#0C831F] rounded-full transition-all"
+                            style={{ width: `${Math.max(4, pct)}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Order Pipeline & Inventory Split */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 space-y-5 shadow-2xs">
+              <div>
+                <h3 className="font-display text-base font-bold text-slate-900">
+                  Order Fulfillment Pipeline
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Live distribution across all {analytics.totalOrders} orders
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                {analytics.stageCounts.map((st) => {
+                  const pct =
+                    analytics.totalOrders > 0
+                      ? Math.round((st.count / analytics.totalOrders) * 100)
+                      : 0;
+                  return (
+                    <div key={st.label} className="space-y-1.5">
+                      <div className="flex justify-between text-xs">
+                        <span className="font-medium text-slate-700">{st.label}</span>
+                        <span className="font-mono font-semibold text-slate-900 tabular-nums">
+                          {st.count} ({pct}%)
+                        </span>
+                      </div>
+                      <div className="h-2 rounded-full bg-slate-100 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${st.tone}`}
+                          style={{ width: `${st.count > 0 ? Math.max(5, pct) : 0}%` }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {analytics.categoryInventory.length > 0 && (
+                <div className="pt-4 border-t border-slate-100 space-y-2.5">
+                  <div className="text-xs font-semibold text-slate-900">
+                    Catalog Stock by Category
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {analytics.categoryInventory.map((ci) => (
+                      <div
+                        key={ci.category}
+                        className="p-2.5 rounded-xl bg-[#F7F9F8] border border-slate-200/70 flex items-center justify-between text-xs tabular-nums"
+                      >
+                        <span className="font-medium text-slate-700 truncate pr-2">
+                          {ci.category}
+                        </span>
+                        <span className="font-mono font-semibold text-slate-900 shrink-0">
+                          {ci.count} SKU · {ci.totalStock}u
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {analytics.lowStockProducts.length > 0 && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-5 space-y-3">
+              <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
+                <AlertTriangle className="w-4 h-4 text-amber-700" />
+                Low Stock Watchlist ({analytics.lowStockProducts.length} items with ≤ 5 units)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {analytics.lowStockProducts.map((p) => (
+                  <div
+                    key={p.id}
+                    className="p-3 rounded-xl bg-white border border-amber-200/80 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-900 truncate">
+                        {p.name}
+                      </div>
+                      <div className="text-[11px] font-mono text-amber-800 tabular-nums">
+                        {p.stock} left · {p.unit}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openProductModal(p)}
+                      className="px-2.5 min-h-[34px] text-xs font-semibold text-[#0C831F] bg-emerald-50 hover:bg-emerald-100 rounded-lg cursor-pointer shrink-0"
+                    >
+                      Restock
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Add / Edit Product Modal */}
+      {productModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
+          <form
+            onSubmit={handleSaveProduct}
+            className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-lg p-5 sm:p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto pb-safe"
+          >
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <h3 className="font-display text-base font-bold text-slate-900">
+                {editingProduct ? 'Edit Product' : 'Add New Product'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setProductModalOpen(false)}
+                className="p-2 text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+                aria-label="Close product modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {productError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                {productError}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Product Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={FIELD_LIMITS.PRODUCT_NAME_MAX}
+                  value={pName}
+                  onChange={(e) => setPName(e.target.value)}
+                  placeholder="e.g. Farm Fresh Spinach"
+                  className="w-full px-3.5 min-h-[42px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Category *
+                </label>
+                <select
+                  value={pCategory}
+                  onChange={(e) => setPCategory(e.target.value)}
+                  className="w-full px-3.5 min-h-[42px] text-sm border border-slate-300 rounded-xl bg-white"
+                >
+                  {MARKET_CATEGORIES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Price (₹) *
+                </label>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  required
+                  value={pPrice}
+                  onChange={(e) => setPPrice(e.target.value)}
+                  className="w-full px-3.5 min-h-[42px] text-sm border border-slate-300 rounded-xl font-mono"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Unit *
+                </label>
+                <input
+                  type="text"
+                  required
+                  maxLength={FIELD_LIMITS.UNIT_MAX}
+                  value={pUnit}
+                  onChange={(e) => setPUnit(e.target.value)}
+                  placeholder="500g / 1L"
+                  className="w-full px-3.5 min-h-[42px] text-sm border border-slate-300 rounded-xl"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Stock *
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  required
+                  value={pStock}
+                  onChange={(e) => setPStock(e.target.value)}
+                  className="w-full px-3.5 min-h-[42px] text-sm border border-slate-300 rounded-xl font-mono"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Key Features &amp; Highlights (used by AI Generator)
+              </label>
+              <input
+                type="text"
+                maxLength={300}
+                value={pFeatures}
+                onChange={(e) => setPFeatures(e.target.value)}
+                placeholder="e.g. Farm-fresh, pesticide-free, locally harvested, rich aroma"
+                className="w-full px-3.5 min-h-[42px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+              />
+            </div>
+
+            <div>
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Product Description
+                </label>
+                <button
+                  type="button"
+                  disabled={generatingDesc}
+                  onClick={() => void handleGenerateAiDescription()}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-amber-950 bg-amber-100 hover:bg-amber-200 rounded-lg cursor-pointer disabled:opacity-50"
+                >
+                  {generatingDesc ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Sparkles className="w-3.5 h-3.5 text-[#0C831F]" />
+                  )}
+                  Generate with Gemini AI
+                </button>
+              </div>
+              <textarea
+                rows={3}
+                maxLength={FIELD_LIMITS.PRODUCT_DESC_MAX}
+                value={pDesc}
+                onChange={(e) => setPDesc(e.target.value)}
+                placeholder="Describe freshness, origin, or usage..."
+                className="w-full px-3.5 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+              />
+            </div>
+
+            <div className="flex items-center gap-4">
+              <img
+                src={pImageUrl}
+                alt="Product preview"
+                referrerPolicy="no-referrer"
+                className="w-20 h-16 rounded-xl object-cover border border-slate-200 shrink-0"
+              />
+              <div className="space-y-1.5">
+                <label className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  {uploadingImage ? 'Uploading...' : 'Upload Image'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      setUploadingImage(true);
+                      try {
+                        const url = await uploadMarketplaceImage(
+                          file,
+                          'products',
+                          firebaseUser.uid,
+                          (provider) =>
+                            setProductImageSource(
+                              provider === 'firebase_storage'
+                                ? 'Uploaded to Firebase Storage'
+                                : 'Saved (compressed image fallback)'
+                            )
+                        );
+                        setPImageUrl(url);
+                      } catch (err) {
+                        setProductError(
+                          err instanceof Error ? err.message : 'Upload failed'
+                        );
+                      } finally {
+                        setUploadingImage(false);
+                      }
+                    }}
+                  />
+                </label>
+                {productImageSource && (
+                  <p className="text-[11px] text-[#0C831F] font-medium">
+                    {productImageSource}
+                  </p>
+                )}
+                <div className="flex gap-3 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setPImageUrl(GENERATED_ASSETS.productBasket)}
+                    className="text-[#0C831F] font-medium underline cursor-pointer"
+                  >
+                    Produce
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPImageUrl(GENERATED_ASSETS.productPantry)}
+                    className="text-[#0C831F] font-medium underline cursor-pointer"
+                  >
+                    Pantry
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <label className="flex items-center gap-2.5 text-xs font-medium text-slate-700 cursor-pointer min-h-[36px]">
+              <input
+                type="checkbox"
+                checked={pAvailable}
+                onChange={(e) => setPAvailable(e.target.checked)}
+                className="w-4 h-4 accent-[#0C831F] rounded"
+              />
+              <span>Available for customers to purchase</span>
+            </label>
+
+            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={() => setProductModalOpen(false)}
+                className="px-4 min-h-[42px] text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingProduct}
+                className="px-5 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50"
+              >
+                {savingProduct ? 'Saving...' : 'Save Product'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+};
