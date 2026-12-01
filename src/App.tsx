@@ -106,10 +106,14 @@ function AppShell() {
   const [privateInfo, setPrivateInfo] = useState<UserPrivateInfo | null>(null);
 
   // Role-based auth & redirection state
-  const [intendedRole, setIntendedRole] = useState<UserRole | null>(null);
-  const intendedRoleRef = useRef<UserRole | null>(null);
+  const [intendedRole, setIntendedRole] = useState<UserRole | null>(() =>
+    getPendingPortalRole()
+  );
+  const intendedRoleRef = useRef<UserRole | null>(getPendingPortalRole());
   const registrationPendingRef = useRef<boolean>(false);
-  const [authModalRole, setAuthModalRole] = useState<UserRole>('customer');
+  const [authModalRole, setAuthModalRole] = useState<UserRole | null>(() =>
+    getPendingPortalRole()
+  );
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const [roleAccessBanner, setRoleAccessBanner] = useState<string | null>(null);
   const [roleSwitchTarget, setRoleSwitchTarget] = useState<UserRole | null>(null);
@@ -164,14 +168,14 @@ function AppShell() {
     (role: UserRole, mode: 'login' | 'register' = 'login') => {
       setAuthModalRole(role);
       setAuthModalMode(mode);
-      if (!firebaseUser) {
+      if (!profile) {
         intendedRoleRef.current = role;
         setIntendedRole(role);
         savePendingPortalRole(role);
       }
       setAuthModalOpen(true);
     },
-    [firebaseUser]
+    [profile]
   );
 
   useEffect(() => {
@@ -356,9 +360,7 @@ function AppShell() {
         }
       } else {
         const pendingRole = intendedRoleRef.current || getPendingPortalRole();
-        if (pendingRole) {
-          setAuthModalRole(pendingRole);
-        }
+        setAuthModalRole((prev) => pendingRole || prev);
         setProfile(null);
         setAuthModalMode('register');
         setAuthModalOpen(true);
@@ -1002,22 +1004,29 @@ function AppShell() {
             </button>
 
             {!firebaseUser && (
-              <>
+              <div className="hidden md:flex items-center gap-4 ml-auto shrink-0">
+                <button
+                  type="button"
+                  onClick={() => openRoleAuth('vendor', 'register')}
+                  className="text-xs font-semibold text-[var(--primary)] hover:text-[var(--forest)] whitespace-nowrap cursor-pointer"
+                >
+                  Vendor Sign Up
+                </button>
                 <button
                   type="button"
                   onClick={() => openRoleAuth('vendor', 'login')}
-                  className="hidden md:inline-block text-xs text-[var(--muted-foreground)] hover:text-[var(--primary)] whitespace-nowrap shrink-0 cursor-pointer ml-auto"
+                  className="text-xs text-[var(--muted-foreground)] hover:text-[var(--primary)] whitespace-nowrap cursor-pointer"
                 >
                   Vendor Portal
                 </button>
                 <button
                   type="button"
                   onClick={() => openRoleAuth('delivery', 'login')}
-                  className="hidden md:inline-block text-xs text-[var(--muted-foreground)] hover:text-[var(--primary)] whitespace-nowrap shrink-0 cursor-pointer"
+                  className="text-xs text-[var(--muted-foreground)] hover:text-[var(--primary)] whitespace-nowrap cursor-pointer"
                 >
                   Rider Portal
                 </button>
-              </>
+              </div>
             )}
 
             {firebaseUser && (
@@ -1130,16 +1139,26 @@ function AppShell() {
 
             <div className="pt-2 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
               {!firebaseUser ? (
-                <div className="flex flex-wrap gap-2 w-full">
+                <div className="grid grid-cols-2 gap-2 w-full">
                   <button
                     type="button"
                     onClick={() => {
                       openRoleAuth('customer', 'login');
                       setMobileMenuOpen(false);
                     }}
-                    className="flex-1 min-h-[40px] px-3 py-2 rounded-[8px] bg-[var(--primary)] text-white font-semibold"
+                    className="min-h-[40px] px-3 py-2 rounded-[8px] bg-[var(--primary)] text-white font-semibold"
                   >
                     Customer Login
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      openRoleAuth('vendor', 'register');
+                      setMobileMenuOpen(false);
+                    }}
+                    className="min-h-[40px] px-3 py-2 rounded-[8px] bg-[var(--secondary)] border border-[var(--primary)]/30 font-semibold text-[var(--forest)]"
+                  >
+                    Vendor Sign Up
                   </button>
                   <button
                     type="button"
@@ -1147,9 +1166,9 @@ function AppShell() {
                       openRoleAuth('vendor', 'login');
                       setMobileMenuOpen(false);
                     }}
-                    className="flex-1 min-h-[40px] px-3 py-2 rounded-[8px] border border-[var(--border)] font-medium text-[var(--forest)]"
+                    className="min-h-[40px] px-3 py-2 rounded-[8px] border border-[var(--border)] font-medium text-[var(--forest)]"
                   >
-                    Vendor Portal
+                    Vendor Login
                   </button>
                   <button
                     type="button"
@@ -1157,7 +1176,7 @@ function AppShell() {
                       openRoleAuth('delivery', 'login');
                       setMobileMenuOpen(false);
                     }}
-                    className="flex-1 min-h-[40px] px-3 py-2 rounded-[8px] border border-[var(--border)] font-medium text-[var(--forest)]"
+                    className="min-h-[40px] px-3 py-2 rounded-[8px] border border-[var(--border)] font-medium text-[var(--forest)]"
                   >
                     Rider Portal
                   </button>
@@ -1255,13 +1274,29 @@ function AppShell() {
             <p className="text-sm text-[var(--muted-foreground)]">
               Select whether you are registering as a Customer, Vendor, or Delivery Partner to access your dedicated dashboard.
             </p>
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className="px-5 py-2.5 text-sm font-semibold text-white bg-[var(--primary)] hover:bg-[var(--forest)] rounded-[8px] cursor-pointer"
-            >
-              Open Registration Form
-            </button>
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={() => openRoleAuth('vendor', 'register')}
+                className="px-5 py-2.5 text-sm font-semibold text-white bg-[var(--primary)] hover:bg-[var(--forest)] rounded-[8px] cursor-pointer"
+              >
+                Register as Vendor
+              </button>
+              <button
+                type="button"
+                onClick={() => openRoleAuth('customer', 'register')}
+                className="px-5 py-2.5 text-sm font-semibold text-[var(--forest)] bg-[var(--secondary)] hover:bg-[var(--accent)] border border-[var(--border)] rounded-[8px] cursor-pointer"
+              >
+                Register as Customer
+              </button>
+              <button
+                type="button"
+                onClick={() => openRoleAuth('delivery', 'register')}
+                className="px-5 py-2.5 text-sm font-semibold text-[var(--forest)] bg-white hover:bg-[var(--muted)] border border-[var(--border)] rounded-[8px] cursor-pointer"
+              >
+                Register as Delivery Partner
+              </button>
+            </div>
           </div>
         ) : activeDashboardRole === 'vendor' && firebaseUser && profile ? (
           <VendorDashboard
@@ -1502,7 +1537,15 @@ function AppShell() {
       <AuthOnboardingModal
         key={firebaseUser?.uid || 'anon'}
         isOpen={authModalOpen}
-        onClose={() => setAuthModalOpen(false)}
+        onClose={() => {
+          setAuthModalOpen(false);
+          if (!firebaseUser) {
+            clearPendingPortalRole();
+            intendedRoleRef.current = null;
+            setIntendedRole(null);
+            setAuthModalRole(null);
+          }
+        }}
         firebaseUser={firebaseUser}
         profile={profile}
         privateInfo={privateInfo}
@@ -1510,7 +1553,7 @@ function AppShell() {
         initialMode={authModalMode}
         onSelectIntendedRole={(r) => {
           savePendingPortalRole(r);
-          if (!firebaseUser) {
+          if (!profile) {
             intendedRoleRef.current = r;
             setIntendedRole(r);
           }

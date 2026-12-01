@@ -74,6 +74,9 @@ export function formatRegistrationError(err: unknown): string {
 }
 
 function sanitizeRegistrationFields(input: BaseRegistrationInput) {
+  if (!input.firebaseUser?.uid) {
+    throw new Error('Authentication session missing. Please sign in first.');
+  }
   const cleanName = input.name.trim().slice(0, FIELD_LIMITS.DISPLAY_NAME_MAX);
   const trimmedNeighborhood = input.neighborhood.trim();
   const cleanNeighborhood = (
@@ -100,6 +103,18 @@ function sanitizeRegistrationFields(input: BaseRegistrationInput) {
   }
   if (cleanAddress.length < 3) {
     throw new Error('Please enter a valid address (at least 3 characters).');
+  }
+  if (
+    typeof input.lat !== 'number' ||
+    !Number.isFinite(input.lat) ||
+    input.lat < -90 ||
+    input.lat > 90 ||
+    typeof input.lng !== 'number' ||
+    !Number.isFinite(input.lng) ||
+    input.lng < -180 ||
+    input.lng > 180
+  ) {
+    throw new Error('Please select a valid neighbourhood map pin location.');
   }
 
   return {
@@ -169,7 +184,6 @@ export async function registerCustomerAccount(
   input: BaseRegistrationInput
 ): Promise<UserProfile> {
   const role: UserRole = 'customer';
-  const uid = input.firebaseUser.uid;
   const {
     cleanName,
     cleanNeighborhood,
@@ -177,6 +191,7 @@ export async function registerCustomerAccount(
     cleanEmail,
     cleanPhone,
   } = sanitizeRegistrationFields(input);
+  const uid = input.firebaseUser.uid;
 
   await assertAccountNotAlreadyRegisteredWithDifferentRole(uid, role);
 
@@ -223,8 +238,7 @@ export async function registerCustomerAccount(
 export async function registerVendorAccount(
   input: VendorRegistrationInput
 ): Promise<UserProfile> {
-  const role: UserRole = 'vendor';
-  const uid = input.firebaseUser.uid;
+  const role = 'vendor' as const;
   const {
     cleanName,
     cleanNeighborhood,
@@ -232,6 +246,7 @@ export async function registerVendorAccount(
     cleanEmail,
     cleanPhone,
   } = sanitizeRegistrationFields(input);
+  const uid = input.firebaseUser.uid;
 
   const cleanShopName = input.shopName
     .trim()
@@ -241,6 +256,12 @@ export async function registerVendorAccount(
       'Please enter your storefront shop name (at least 2 characters).'
     );
   }
+  const cleanShopCategory = (input.shopCategory || 'Groceries')
+    .trim()
+    .slice(0, 60);
+  if (cleanShopCategory.length < 2) {
+    throw new Error('Please choose a valid storefront category.');
+  }
 
   await assertAccountNotAlreadyRegisteredWithDifferentRole(uid, role);
 
@@ -249,7 +270,7 @@ export async function registerVendorAccount(
     name: cleanName,
     displayName: cleanName,
     email: cleanEmail,
-    role,
+    role: 'vendor',
     neighborhood: cleanNeighborhood,
     lat: input.lat,
     lng: input.lng,
@@ -282,7 +303,7 @@ export async function registerVendorAccount(
     id: vendorId,
     ownerId: uid,
     shopName: cleanShopName,
-    category: input.shopCategory,
+    category: cleanShopCategory,
     description:
       'Local neighbourhood storefront on Mohalla Mart offering fresh everyday essentials.',
     address: cleanAddress.slice(0, 250),

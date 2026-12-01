@@ -52,7 +52,7 @@ interface AuthOnboardingModalProps {
   firebaseUser: User | null;
   profile: UserProfile | null;
   privateInfo: UserPrivateInfo | null;
-  initialRole?: UserRole;
+  initialRole?: UserRole | null;
   initialMode?: 'login' | 'register';
   onSelectIntendedRole?: (role: UserRole) => void;
   onRegistrationPending?: (pending: boolean) => void;
@@ -194,16 +194,19 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
   firebaseUser,
   profile,
   privateInfo,
-  initialRole = 'customer',
+  initialRole = null,
   initialMode = 'login',
   onSelectIntendedRole,
   onRegistrationPending,
   onLogout,
   onSaved,
 }) => {
+  const resolvePreferredNewRole = (incomingRole?: UserRole | null): UserRole =>
+    incomingRole || getPendingPortalRole() || 'customer';
+
   const [authMode, setAuthMode] = useState<'login' | 'register'>(initialMode);
-  const [role, setRole] = useState<UserRole>(
-    () => profile?.role || (!profile && getPendingPortalRole()) || initialRole
+  const [role, setRole] = useState<UserRole>(() =>
+    profile?.role ? profile.role : resolvePreferredNewRole(initialRole)
   );
   const [displayName, setDisplayName] = useState<string>(
     profile?.name || profile?.displayName || firebaseUser?.displayName || ''
@@ -252,7 +255,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const wasOpenRef = useRef(false);
-  const prevInitialRoleRef = useRef<UserRole>(initialRole);
+  const prevInitialRoleRef = useRef<UserRole | null>(initialRole);
 
   const clearRecaptcha = () => {
     if (recaptchaVerifierRef.current) {
@@ -283,13 +286,13 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
     if (profile?.role) {
       // Existing user: always lock modal role to Firestore's registered role
       setRole(profile.role);
-    } else if (justOpened || parentChangedRole) {
-      // New sign-up or portal button click: honor pending role without falling back to 'customer'
-      const nextRole = parentChangedRole
-        ? initialRole
-        : getPendingPortalRole() || initialRole;
-      setRole(nextRole);
+    } else if (justOpened) {
+      setRole(resolvePreferredNewRole(initialRole));
       setAuthMode(initialMode);
+    } else if (parentChangedRole && initialRole) {
+      // Parent explicitly changed portal role (e.g. clicking a role card):
+      // update the role without resetting the user's current Login/Sign Up tab choice.
+      setRole(initialRole);
     }
 
     if (justOpened) {
@@ -475,76 +478,32 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
     }
   };
 
-  const handleSaveProfile = async (e: React.FormEvent) => {
+  const handleVendorRegistrationSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!firebaseUser) return;
+    if (!firebaseUser || profile || role !== 'vendor') return;
 
     setLoading(true);
     setError(null);
-    if (!profile) {
-      onRegistrationPending?.(true);
-    }
+    onRegistrationPending?.(true);
 
     try {
-      if (profile) {
-        const updatedProfile = await updateExistingAccountProfile(profile, {
-          firebaseUser,
-          name: displayName,
-          email: emailInput,
-          phone,
-          neighborhood,
-          address,
-          lat,
-          lng,
-          vehicleType,
-          isAvailableForDelivery,
-        });
-        onSaved(updatedProfile);
-        onClose();
-        return;
+      const savedProfile = await registerVendorAccount({
+        firebaseUser,
+        name: displayName,
+        email: emailInput,
+        phone,
+        neighborhood,
+        address,
+        lat,
+        lng,
+        shopName,
+        shopCategory,
+      });
+      if (savedProfile.role !== 'vendor') {
+        throw new Error(
+          `Vendor registration expected role "vendor" in Firestore, but saved "${savedProfile.role}".`
+        );
       }
-
-      // New user registration: route strictly to the role-specific registration function
-      let savedProfile: UserProfile;
-      if (role === 'vendor') {
-        savedProfile = await registerVendorAccount({
-          firebaseUser,
-          name: displayName,
-          email: emailInput,
-          phone,
-          neighborhood,
-          address,
-          lat,
-          lng,
-          shopName,
-          shopCategory,
-        });
-      } else if (role === 'delivery') {
-        savedProfile = await registerDeliveryPartnerAccount({
-          firebaseUser,
-          name: displayName,
-          email: emailInput,
-          phone,
-          neighborhood,
-          address,
-          lat,
-          lng,
-          vehicleType,
-          isAvailableForDelivery,
-        });
-      } else {
-        savedProfile = await registerCustomerAccount({
-          firebaseUser,
-          name: displayName,
-          email: emailInput,
-          phone,
-          neighborhood,
-          address,
-          lat,
-          lng,
-        });
-      }
-
       onSaved(savedProfile);
       onClose();
     } catch (err) {
@@ -554,6 +513,103 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
       setLoading(false);
     }
   };
+
+  const handleDeliveryRegistrationSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || profile || role !== 'delivery') return;
+
+    setLoading(true);
+    setError(null);
+    onRegistrationPending?.(true);
+
+    try {
+      const savedProfile = await registerDeliveryPartnerAccount({
+        firebaseUser,
+        name: displayName,
+        email: emailInput,
+        phone,
+        neighborhood,
+        address,
+        lat,
+        lng,
+        vehicleType,
+        isAvailableForDelivery,
+      });
+      onSaved(savedProfile);
+      onClose();
+    } catch (err) {
+      setError(formatRegistrationError(err));
+    } finally {
+      onRegistrationPending?.(false);
+      setLoading(false);
+    }
+  };
+
+  const handleCustomerRegistrationSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || profile || role !== 'customer') return;
+
+    setLoading(true);
+    setError(null);
+    onRegistrationPending?.(true);
+
+    try {
+      const savedProfile = await registerCustomerAccount({
+        firebaseUser,
+        name: displayName,
+        email: emailInput,
+        phone,
+        neighborhood,
+        address,
+        lat,
+        lng,
+      });
+      onSaved(savedProfile);
+      onClose();
+    } catch (err) {
+      setError(formatRegistrationError(err));
+    } finally {
+      onRegistrationPending?.(false);
+      setLoading(false);
+    }
+  };
+
+  const handleUpdateExistingProfileSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!firebaseUser || !profile) return;
+
+    setLoading(true);
+    setError(null);
+
+    try {
+      const updatedProfile = await updateExistingAccountProfile(profile, {
+        firebaseUser,
+        name: displayName,
+        email: emailInput,
+        phone,
+        neighborhood,
+        address,
+        lat,
+        lng,
+        vehicleType,
+        isAvailableForDelivery,
+      });
+      onSaved(updatedProfile);
+      onClose();
+    } catch (err) {
+      setError(formatRegistrationError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const activeRegistrationSubmitHandler = profile
+    ? handleUpdateExistingProfileSubmit
+    : role === 'vendor'
+      ? handleVendorRegistrationSubmit
+      : role === 'delivery'
+        ? handleDeliveryRegistrationSubmit
+        : handleCustomerRegistrationSubmit;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
@@ -892,7 +948,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
               </div>
             </div>
           ) : (
-            <form onSubmit={handleSaveProfile} className="space-y-5">
+            <form onSubmit={activeRegistrationSubmitHandler} className="space-y-5">
               {/* Role Selection (New user) OR Locked Role Display (Existing user) */}
               {profile ? (
                 <div className="space-y-3">
@@ -946,46 +1002,60 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                   </div>
                 </div>
               ) : (
-                <div>
-                  <label className="block text-sm font-bold text-[var(--forest)] mb-2">
-                    Registering Role (Permanent for this account)
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    {ROLE_OPTIONS.map((opt) => {
-                      const Icon = opt.icon;
-                      const active = role === opt.role;
-                      return (
-                        <button
-                          key={opt.role}
-                          type="button"
-                          onClick={() => handleSelectPortalRole(opt.role)}
-                          className={`p-3.5 rounded-[10px] border text-left transition-colors cursor-pointer ${
-                            active
-                              ? 'border-[var(--primary)] bg-[var(--secondary)]'
-                              : 'border-[var(--border)] hover:border-[var(--primary)]/50 bg-white'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between mb-1.5">
-                            <Icon
-                              className={`w-4 h-4 ${
-                                active
-                                  ? 'text-[var(--primary)]'
-                                  : 'text-[var(--muted-foreground)]'
-                              }`}
-                            />
-                            {active && (
-                              <Check className="w-4 h-4 text-[var(--primary)]" />
-                            )}
-                          </div>
-                          <div className="text-sm font-bold text-[var(--forest)]">
-                            {opt.title}
-                          </div>
-                          <div className="text-xs text-[var(--muted-foreground)] mt-1 leading-snug">
-                            {opt.desc}
-                          </div>
-                        </button>
-                      );
-                    })}
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-[10px] bg-[var(--secondary)] border border-[var(--primary)]/30">
+                    <div className="text-xs font-semibold text-[var(--forest)]">
+                      Active Sign-Up Account Type:{' '}
+                      <span className="text-[var(--primary)] font-bold">
+                        {activeRoleOption.title}
+                      </span>
+                    </div>
+                    <span className="text-[11px] font-mono font-semibold text-[var(--primary)] bg-white px-2 py-0.5 rounded-[5px] border border-[var(--border)]">
+                      role: &quot;{role}&quot;
+                    </span>
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-bold text-[var(--forest)] mb-2">
+                      Confirm Account Role (Permanent for this account)
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      {ROLE_OPTIONS.map((opt) => {
+                        const Icon = opt.icon;
+                        const active = role === opt.role;
+                        return (
+                          <button
+                            key={opt.role}
+                            type="button"
+                            onClick={() => handleSelectPortalRole(opt.role)}
+                            className={`p-3.5 rounded-[10px] border text-left transition-colors cursor-pointer ${
+                              active
+                                ? 'border-[var(--primary)] bg-[var(--secondary)]'
+                                : 'border-[var(--border)] hover:border-[var(--primary)]/50 bg-white'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between mb-1.5">
+                              <Icon
+                                className={`w-4 h-4 ${
+                                  active
+                                    ? 'text-[var(--primary)]'
+                                    : 'text-[var(--muted-foreground)]'
+                                }`}
+                              />
+                              {active && (
+                                <Check className="w-4 h-4 text-[var(--primary)]" />
+                              )}
+                            </div>
+                            <div className="text-sm font-bold text-[var(--forest)]">
+                              {opt.title}
+                            </div>
+                            <div className="text-xs text-[var(--muted-foreground)] mt-1 leading-snug">
+                              {opt.desc}
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}
@@ -1190,7 +1260,11 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                     ? 'Saving...'
                     : profile
                       ? 'Save Account Changes'
-                      : `Complete ${activeRoleOption.title} Registration`}
+                      : role === 'vendor'
+                        ? 'Create Vendor Account & Open Shop'
+                        : role === 'delivery'
+                          ? 'Create Delivery Partner Account'
+                          : 'Create Customer Account'}
                 </button>
               </div>
             </form>
