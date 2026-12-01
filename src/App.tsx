@@ -601,7 +601,11 @@ function AppShell() {
   const myProducts = useMemo(
     () =>
       firebaseUser
-        ? products.filter((p) => p.vendorOwnerId === firebaseUser.uid)
+        ? products.filter(
+            (p) =>
+              p.vendorOwnerId === firebaseUser.uid ||
+              p.vendorId === firebaseUser.uid
+          )
         : [],
     [products, firebaseUser]
   );

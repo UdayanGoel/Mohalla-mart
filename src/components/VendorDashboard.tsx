@@ -76,7 +76,11 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
   availableDrivers,
 }) => {
   const [tab, setTab] = useState<'orders' | 'catalog' | 'shop' | 'analytics'>(
-    myVendor ? 'orders' : 'shop'
+    myVendor
+      ? myProducts.length === 0 && vendorOrders.length === 0
+        ? 'catalog'
+        : 'orders'
+      : 'shop'
   );
   const [userPickedTab, setUserPickedTab] = useState(false);
   const [orderStatusFilter, setOrderStatusFilter] = useState<
@@ -85,9 +89,13 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
 
   useEffect(() => {
     if (myVendor && !userPickedTab) {
-      setTab('orders');
+      setTab(
+        myProducts.length === 0 && vendorOrders.length === 0
+          ? 'catalog'
+          : 'orders'
+      );
     }
-  }, [myVendor, userPickedTab]);
+  }, [myVendor, myProducts.length, vendorOrders.length, userPickedTab]);
 
   // Shop form state
   const [shopName, setShopName] = useState(myVendor?.shopName || '');
@@ -158,17 +166,33 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
   const [updatingProductId, setUpdatingProductId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [catalogSuccess, setCatalogSuccess] = useState<string | null>(null);
+  const [shopSuccess, setShopSuccess] = useState<string | null>(null);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [orderError, setOrderError] = useState<string | null>(null);
 
   const driverOptions = useMemo(() => [...availableDrivers], [availableDrivers]);
 
+  const sortedMyProducts = useMemo(() => {
+    const getMillis = (ts: unknown): number => {
+      if (ts && typeof ts === 'object' && 'toMillis' in ts) {
+        return (ts as { toMillis: () => number }).toMillis();
+      }
+      return 0;
+    };
+    return [...myProducts].sort(
+      (a, b) =>
+        getMillis(b.updatedAt || b.createdAt) -
+        getMillis(a.updatedAt || a.createdAt)
+    );
+  }, [myProducts]);
+
   const filteredMyProducts = useMemo(
     () =>
       catalogCategoryFilter === 'All'
-        ? myProducts
-        : myProducts.filter((p) => p.category === catalogCategoryFilter),
-    [myProducts, catalogCategoryFilter]
+        ? sortedMyProducts
+        : sortedMyProducts.filter((p) => p.category === catalogCategoryFilter),
+    [sortedMyProducts, catalogCategoryFilter]
   );
 
   const filteredOrders = useMemo(() => {
@@ -326,6 +350,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
 
     setSavingShop(true);
     setShopError(null);
+    setShopSuccess(null);
     try {
       const cleanShopImageUrl = validateImageUrl(
         shopImageUrl,
@@ -369,6 +394,8 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
         );
       }
       setShopImageUrl(cleanShopImageUrl);
+      setShopSuccess('Storefront profile saved to Firestore.');
+      setUserPickedTab(true);
       setTab('catalog');
     } catch (err) {
       setShopError(err instanceof Error ? err.message : 'Failed to save shop.');
@@ -377,11 +404,28 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
     }
   };
 
+  const getDefaultProductImageForCategory = (category: string): string => {
+    if (category === 'Bakery & Dairy') return GENERATED_ASSETS.shopBakery;
+    if (category === 'Spices & Pantry') return GENERATED_ASSETS.productPantry;
+    if (category === 'Snacks & Beverages') {
+      return '/src/assets/images/prod_tea_biscuits_bhujia_1795800273536.jpg';
+    }
+    if (category === 'Household & Care') {
+      return '/src/assets/images/prod_hand_sanitizer_soap_1795800399845.jpg';
+    }
+    return GENERATED_ASSETS.productBasket;
+  };
+
   const openProductModal = (prod?: Product) => {
     setProductError(null);
+    setCatalogError(null);
     setProductImagePreviewError(false);
     setPFeatures('');
     if (prod) {
+      if (prod.vendorOwnerId !== firebaseUser.uid) {
+        setCatalogError('You can only edit products owned by your vendor account.');
+        return;
+      }
       setEditingProduct(prod);
       setPName(prod.name);
       setPCategory(prod.category);
@@ -389,17 +433,20 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
       setPUnit(prod.unit);
       setPStock(String(prod.stock));
       setPDesc(prod.description || '');
-      setPImageUrl(prod.imageUrl || GENERATED_ASSETS.productBasket);
+      setPImageUrl(
+        prod.imageUrl || getDefaultProductImageForCategory(prod.category)
+      );
       setPAvailable(prod.isAvailable);
     } else {
+      const initialCat = myVendor?.category || MARKET_CATEGORIES[0];
       setEditingProduct(null);
       setPName('');
-      setPCategory(myVendor?.category || MARKET_CATEGORIES[0]);
+      setPCategory(initialCat);
       setPPrice('120');
       setPUnit('500g');
       setPStock('25');
       setPDesc('');
-      setPImageUrl(GENERATED_ASSETS.productBasket);
+      setPImageUrl(getDefaultProductImageForCategory(initialCat));
       setPAvailable(true);
     }
     setProductModalOpen(true);
@@ -440,40 +487,64 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!myVendor) return;
 
+    const cleanName = pName.trim().slice(0, FIELD_LIMITS.PRODUCT_NAME_MAX);
+    const cleanCategory = pCategory.trim().slice(0, FIELD_LIMITS.CATEGORY_MAX);
+    const cleanDesc = pDesc.trim().slice(0, FIELD_LIMITS.PRODUCT_DESC_MAX);
+    const cleanUnit = pUnit.trim().slice(0, FIELD_LIMITS.UNIT_MAX);
     const priceNum = Number(pPrice);
-    const stockNum = Math.floor(Number(pStock));
+    const stockRaw = Number(pStock);
+    const stockNum = Math.floor(stockRaw);
+
+    if (cleanName.length < 2) {
+      setProductError('Please enter a product name (at least 2 characters).');
+      return;
+    }
+    if (cleanCategory.length < 2) {
+      setProductError('Please select a valid product category.');
+      return;
+    }
+    if (!cleanUnit) {
+      setProductError('Please enter a product unit (e.g. 500g, 1L, 1 pack).');
+      return;
+    }
+    if (!Number.isFinite(priceNum) || priceNum <= 0 || priceNum > 1000000) {
+      setProductError('Please enter a valid price between ₹0.01 and ₹10,00,000.');
+      return;
+    }
     if (
-      pName.trim().length < 2 ||
-      !Number.isFinite(priceNum) ||
-      priceNum <= 0 ||
-      priceNum > 1000000 ||
-      !Number.isFinite(stockNum) ||
+      !Number.isFinite(stockRaw) ||
+      !Number.isInteger(stockRaw) ||
       stockNum < 0 ||
       stockNum > 100000
     ) {
-      setProductError(
-        'Enter a valid product name, price (₹0.01–₹10,00,000), and stock (0–1,00,000).'
-      );
+      setProductError('Please enter a whole-number stock quantity between 0 and 1,00,000.');
+      return;
+    }
+    if (editingProduct && editingProduct.vendorOwnerId !== firebaseUser.uid) {
+      setProductError('You can only edit products owned by your vendor account.');
       return;
     }
 
     setSavingProduct(true);
     setProductError(null);
+    setCatalogError(null);
+    setCatalogSuccess(null);
+
     try {
       const cleanProductImageUrl = validateImageUrl(
         pImageUrl,
-        GENERATED_ASSETS.productBasket
+        getDefaultProductImageForCategory(cleanCategory)
       );
       const productId = editingProduct?.id || makeId('prod');
+
       if (editingProduct) {
         await updateDoc(doc(db, 'products', productId), {
-          name: pName.trim().slice(0, FIELD_LIMITS.PRODUCT_NAME_MAX),
-          description: pDesc.trim().slice(0, FIELD_LIMITS.PRODUCT_DESC_MAX),
-          category: pCategory,
+          name: cleanName,
+          description: cleanDesc,
+          category: cleanCategory,
           price: Math.round(priceNum * 100) / 100,
-          unit: pUnit.trim().slice(0, FIELD_LIMITS.UNIT_MAX) || 'unit',
+          unit: cleanUnit,
           stock: stockNum,
           imageUrl: cleanProductImageUrl,
           isAvailable: pAvailable,
@@ -481,26 +552,70 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
         }).catch((err) =>
           handleFirestoreError(err, OperationType.UPDATE, `products/${productId}`)
         );
+        setCatalogSuccess(
+          `"${cleanName}" updated in Firestore and synced to the customer marketplace.`
+        );
       } else {
-        await setDoc(doc(db, 'products', productId), {
+        const batch = writeBatch(db);
+        const resolvedVendorId = myVendor?.id || makeId('shop');
+        const resolvedVendorName =
+          myVendor?.shopName ||
+          (profile.displayName
+            ? `${profile.displayName}'s Store`.slice(0, FIELD_LIMITS.SHOP_NAME_MAX)
+            : 'My Neighbourhood Store');
+
+        // Ensure vendor storefront exists before product create rule evaluates existsAfter/getAfter
+        if (!myVendor) {
+          batch.set(doc(db, 'vendors', resolvedVendorId), {
+            id: resolvedVendorId,
+            ownerId: firebaseUser.uid,
+            shopName: resolvedVendorName,
+            category: cleanCategory,
+            description:
+              'Local neighbourhood storefront on Mohalla Mart offering fresh everyday essentials.',
+            address: (shopAddress.trim() || 'Shop 12, Main Market Lane').slice(
+              0,
+              250
+            ),
+            neighborhood: (
+              profile.neighborhood || DEFAULT_CENTER.neighborhood
+            ).slice(0, FIELD_LIMITS.NEIGHBORHOOD_MAX),
+            lat: profile.lat ?? DEFAULT_CENTER.lat,
+            lng: profile.lng ?? DEFAULT_CENTER.lng,
+            imageUrl: GENERATED_ASSETS.shopGreens,
+            isOpen: true,
+            deliveryRadiusKm: 10,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        batch.set(doc(db, 'products', productId), {
           id: productId,
-          vendorId: myVendor.id,
+          vendorId: resolvedVendorId,
           vendorOwnerId: firebaseUser.uid,
-          vendorName: myVendor.shopName,
-          name: pName.trim().slice(0, FIELD_LIMITS.PRODUCT_NAME_MAX),
-          description: pDesc.trim().slice(0, FIELD_LIMITS.PRODUCT_DESC_MAX),
-          category: pCategory,
+          vendorName: resolvedVendorName,
+          name: cleanName,
+          description: cleanDesc,
+          category: cleanCategory,
           price: Math.round(priceNum * 100) / 100,
-          unit: pUnit.trim().slice(0, FIELD_LIMITS.UNIT_MAX) || 'unit',
+          unit: cleanUnit,
           stock: stockNum,
           imageUrl: cleanProductImageUrl,
           isAvailable: pAvailable,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        }).catch((err) =>
+        });
+
+        await batch.commit().catch((err) =>
           handleFirestoreError(err, OperationType.CREATE, `products/${productId}`)
         );
+        setCatalogSuccess(
+          `"${cleanName}" added to Firestore! Customers can now view and buy it live.`
+        );
       }
+      setUserPickedTab(true);
+      setTab('catalog');
       setProductModalOpen(false);
     } catch (err) {
       setProductError(err instanceof Error ? err.message : 'Failed to save product.');
@@ -509,12 +624,21 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
     }
   };
 
-  const handleDeleteProduct = async (productId: string) => {
-    setUpdatingProductId(productId);
-    setCatalogError(null);
-    try {
-      await deleteDoc(doc(db, 'products', productId));
+  const handleDeleteProduct = async (prod: Product) => {
+    if (prod.vendorOwnerId !== firebaseUser.uid) {
+      setCatalogError('You can only delete products owned by your vendor account.');
       setConfirmDeleteId(null);
+      return;
+    }
+    setUpdatingProductId(prod.id);
+    setCatalogError(null);
+    setCatalogSuccess(null);
+    try {
+      await deleteDoc(doc(db, 'products', prod.id)).catch((err) =>
+        handleFirestoreError(err, OperationType.DELETE, `products/${prod.id}`)
+      );
+      setConfirmDeleteId(null);
+      setCatalogSuccess(`"${prod.name}" deleted from Firestore.`);
     } catch (err) {
       console.error('Delete product failed:', err);
       setCatalogError(
@@ -526,15 +650,22 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
   };
 
   const handleQuickAdjustStock = async (prod: Product, delta: number) => {
+    if (prod.vendorOwnerId !== firebaseUser.uid) {
+      setCatalogError('You can only update your own products.');
+      return;
+    }
     const nextStock = Math.max(0, Math.min(100000, prod.stock + delta));
     if (nextStock === prod.stock) return;
     setUpdatingProductId(prod.id);
     setCatalogError(null);
+    setCatalogSuccess(null);
     try {
       await updateDoc(doc(db, 'products', prod.id), {
         stock: nextStock,
         updatedAt: serverTimestamp(),
-      });
+      }).catch((err) =>
+        handleFirestoreError(err, OperationType.UPDATE, `products/${prod.id}`)
+      );
     } catch (err) {
       console.error('Quick stock update failed:', err);
       setCatalogError('Unable to update stock right now.');
@@ -544,13 +675,24 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
   };
 
   const handleToggleProductAvailability = async (prod: Product) => {
+    if (prod.vendorOwnerId !== firebaseUser.uid) {
+      setCatalogError('You can only update your own products.');
+      return;
+    }
     setUpdatingProductId(prod.id);
     setCatalogError(null);
+    setCatalogSuccess(null);
     try {
+      const nextAvailable = !prod.isAvailable;
       await updateDoc(doc(db, 'products', prod.id), {
-        isAvailable: !prod.isAvailable,
+        isAvailable: nextAvailable,
         updatedAt: serverTimestamp(),
-      });
+      }).catch((err) =>
+        handleFirestoreError(err, OperationType.UPDATE, `products/${prod.id}`)
+      );
+      setCatalogSuccess(
+        `"${prod.name}" is now ${nextAvailable ? 'Listed' : 'Paused'} for customers.`
+      );
     } catch (err) {
       console.error('Toggle product availability failed:', err);
       setCatalogError('Unable to update product availability.');
@@ -781,34 +923,44 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
             </div>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-[#F7F9F8] border border-slate-200 rounded-xl overflow-x-auto no-scrollbar">
-            {[
-              { id: 'orders' as const, label: `Orders (${vendorOrders.length})`, icon: ClipboardList },
-              { id: 'catalog' as const, label: `Products (${myProducts.length})`, icon: Package },
-              { id: 'shop' as const, label: 'Shop Profile', icon: Store },
-              { id: 'analytics' as const, label: 'Analytics', icon: BarChart3 },
-            ].map((item) => {
-              const Icon = item.icon;
-              const active = tab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setUserPickedTab(true);
-                    setTab(item.id);
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? 'bg-[#0C831F] text-white shadow-2xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-white'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  {item.label}
-                </button>
-              );
-            })}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 bg-[#F7F9F8] border border-slate-200 rounded-xl overflow-x-auto no-scrollbar">
+              {[
+                { id: 'orders' as const, label: `Orders (${vendorOrders.length})`, icon: ClipboardList },
+                { id: 'catalog' as const, label: `Products (${myProducts.length})`, icon: Package },
+                { id: 'shop' as const, label: 'Shop Profile', icon: Store },
+                { id: 'analytics' as const, label: 'Analytics', icon: BarChart3 },
+              ].map((item) => {
+                const Icon = item.icon;
+                const active = tab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setUserPickedTab(true);
+                      setTab(item.id);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-[#0C831F] text-white shadow-2xs'
+                        : 'text-slate-600 hover:text-slate-900 hover:bg-white'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+            <button
+              type="button"
+              onClick={() => openProductModal()}
+              className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer shadow-2xs shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              Add Product
+            </button>
           </div>
         </div>
       </div>
@@ -1151,7 +1303,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
       )}
 
       {/* TAB 2: PRODUCT CATALOG */}
-      {tab === 'catalog' && myVendor && (
+      {tab === 'catalog' && (
         <div className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
@@ -1194,6 +1346,22 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
             </div>
           </div>
 
+          {catalogSuccess && (
+            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-xs text-emerald-900">
+              <span className="inline-flex items-center gap-2 font-medium">
+                <CheckCircle2 className="w-4 h-4 text-[#0C831F] shrink-0" />
+                {catalogSuccess}
+              </span>
+              <button
+                type="button"
+                onClick={() => setCatalogSuccess(null)}
+                className="underline font-medium cursor-pointer shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
+          )}
+
           {catalogError && (
             <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between gap-2 text-xs text-red-700">
               <span>{catalogError}</span>
@@ -1208,10 +1376,22 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
           )}
 
           {filteredMyProducts.length === 0 ? (
-            <div className="p-10 rounded-2xl border border-slate-200 bg-white text-center text-sm text-slate-500">
-              {myProducts.length === 0
-                ? 'No products yet. Add your first product or seed sample items to go live.'
-                : 'No products in this category.'}
+            <div className="p-10 rounded-2xl border border-slate-200 bg-white text-center text-sm text-slate-500 space-y-3">
+              <p>
+                {myProducts.length === 0
+                  ? 'No products yet. Add your first product or seed sample items to go live.'
+                  : 'No products in this category.'}
+              </p>
+              {myProducts.length === 0 && (
+                <button
+                  type="button"
+                  onClick={() => openProductModal()}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  Add Your First Product
+                </button>
+              )}
             </div>
           ) : (
             <>
@@ -1231,7 +1411,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                   <tbody className="divide-y divide-slate-100">
                     {filteredMyProducts.map((p) => (
                       <tr key={p.id} className="hover:bg-slate-50/70 transition-colors">
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 max-w-[320px]">
                           <div className="flex items-center gap-3">
                             <img
                               src={p.imageUrl || GENERATED_ASSETS.productBasket}
@@ -1242,16 +1422,23 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                               }}
                               className="w-11 h-11 rounded-lg object-cover border border-slate-200 shrink-0"
                             />
-                            <div>
-                              <div className="font-semibold text-slate-900">{p.name}</div>
-                              <div className="text-xs text-slate-500">{p.unit}</div>
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 truncate">{p.name}</div>
+                              <div className="text-xs text-slate-500">
+                                {p.unit} · Added {formatDateTime(p.createdAt)}
+                              </div>
+                              {p.description && (
+                                <p className="text-[11px] text-slate-500 truncate mt-0.5">
+                                  {p.description}
+                                </p>
+                              )}
                             </div>
                           </div>
                         </td>
-                        <td className="py-3 px-4 text-xs text-slate-600">
+                        <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
                           {p.category}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums">
+                        <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
                           {formatINR(p.price)}
                         </td>
                         <td className="py-3 px-4 text-right">
@@ -1285,7 +1472,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                             </button>
                           </div>
                         </td>
-                        <td className="py-3 px-4 text-xs">
+                        <td className="py-3 px-4 text-xs whitespace-nowrap">
                           <button
                             type="button"
                             disabled={updatingProductId === p.id}
@@ -1303,7 +1490,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                               : 'Paused'}
                           </button>
                         </td>
-                        <td className="py-3 px-4 text-right">
+                        <td className="py-3 px-4 text-right whitespace-nowrap">
                           <div className="inline-flex items-center gap-1">
                             <button
                               type="button"
@@ -1319,7 +1506,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                                 <button
                                   type="button"
                                   disabled={updatingProductId === p.id}
-                                  onClick={() => void handleDeleteProduct(p.id)}
+                                  onClick={() => void handleDeleteProduct(p)}
                                   className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-50"
                                 >
                                   {updatingProductId === p.id ? 'Deleting...' : 'Confirm'}
@@ -1378,8 +1565,13 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5">
-                          {p.unit} · {p.category}
+                          {p.unit} · {p.category} · {formatDateTime(p.createdAt)}
                         </p>
+                        {p.description && (
+                          <p className="text-xs text-slate-600 line-clamp-2 mt-1">
+                            {p.description}
+                          </p>
+                        )}
                       </div>
                     </div>
 
@@ -1447,7 +1639,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                           <button
                             type="button"
                             disabled={updatingProductId === p.id}
-                            onClick={() => void handleDeleteProduct(p.id)}
+                            onClick={() => void handleDeleteProduct(p)}
                             className="px-3 min-h-[40px] text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer disabled:opacity-50"
                           >
                             {updatingProductId === p.id ? 'Deleting...' : 'Confirm'}
@@ -1506,6 +1698,12 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
               </button>
             )}
           </div>
+
+          {shopSuccess && (
+            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+              {shopSuccess}
+            </div>
+          )}
 
           {shopError && (
             <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
@@ -1860,7 +2058,17 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                 </label>
                 <select
                   value={pCategory}
-                  onChange={(e) => setPCategory(e.target.value)}
+                  onChange={(e) => {
+                    const nextCat = e.target.value;
+                    setPCategory(nextCat);
+                    if (!editingProduct) {
+                      const prevDefault = getDefaultProductImageForCategory(pCategory);
+                      if (!pImageUrl.trim() || pImageUrl === prevDefault) {
+                        setPImageUrl(getDefaultProductImageForCategory(nextCat));
+                        setProductImagePreviewError(false);
+                      }
+                    }
+                  }}
                   className="w-full px-3.5 min-h-[42px] text-sm border border-slate-300 rounded-xl bg-white"
                 >
                   {MARKET_CATEGORIES.map((c) => (
