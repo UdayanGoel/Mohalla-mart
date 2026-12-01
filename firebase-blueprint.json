@@ -6,7 +6,9 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 200 },
         "photoURL": { "type": "string", "maxLength": 2000 },
         "role": { "type": "string", "enum": ["customer", "vendor", "delivery"] },
         "neighborhood": { "type": "string", "maxLength": 120 },

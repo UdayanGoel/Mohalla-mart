@@ -43,9 +43,11 @@ service cloud.firestore {
     // --- Validation Blueprints ---
     function isValidUser(data) {
       return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'photoURL', 'role', 'neighborhood', 'lat', 'lng', 'isAvailableForDelivery', 'vehicleType', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'displayName', 'email', 'photoURL', 'role', 'neighborhood', 'lat', 'lng', 'isAvailableForDelivery', 'vehicleType', 'createdAt', 'updatedAt'])
         && isValidId(data.uid)
+        && (!('name' in data) || (data.name is string && data.name.size() >= 1 && data.name.size() <= 100))
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
         && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 2000))
         && data.role in ['customer', 'vendor', 'delivery']
         && (!('neighborhood' in data) || (data.neighborhood is string && data.neighborhood.size() <= 120))
@@ -223,7 +225,7 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && (userId == request.auth.uid || (resource != null && existing().role == 'delivery' && existing().isAvailableForDelivery == true) || isAdmin());
       allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || (resource.data.role == 'delivery' && resource.data.isAvailableForDelivery == true) || isAdmin());
-      allow create: if isVerified() && isValidId(userId) && userId == request.auth.uid && isValidUser(incoming()) && incoming().uid == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow create: if isVerified() && isValidId(userId) && userId == request.auth.uid && isValidUser(incoming()) && incoming().uid == request.auth.uid && (!('email' in incoming()) || incoming().role != 'delivery') && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isVerified() && isValidId(userId) && isValidUser(incoming()) && (
         isAdmin() || (
           userId == request.auth.uid &&
@@ -231,7 +233,7 @@ service cloud.firestore {
           incoming().role == existing().role &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'neighborhood', 'lat', 'lng', 'isAvailableForDelivery', 'vehicleType', 'updatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'displayName', 'photoURL', 'neighborhood', 'lat', 'lng', 'isAvailableForDelivery', 'vehicleType', 'updatedAt'])
         )
       );
 

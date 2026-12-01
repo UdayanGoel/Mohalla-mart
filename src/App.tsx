@@ -73,11 +73,14 @@ import { CartBar } from './components/marketplace/CartBar';
 import { CartSheet } from './components/marketplace/CartSheet';
 
 import {
+  clearPendingPortalRole,
+  getPendingPortalRole,
   normalizeUserRole,
   parseHashRole,
   resolveDashboardAccess,
   roleLabel,
   roleToHash,
+  savePendingPortalRole,
 } from './lib/roleAccess';
 
 export default function App() {
@@ -164,6 +167,7 @@ function AppShell() {
       if (!firebaseUser) {
         intendedRoleRef.current = role;
         setIntendedRole(role);
+        savePendingPortalRole(role);
       }
       setAuthModalOpen(true);
     },
@@ -338,6 +342,7 @@ function AppShell() {
         }
         intendedRoleRef.current = null;
         setIntendedRole(null);
+        clearPendingPortalRole();
 
         if (loaded.role !== 'customer') {
           setCartOpen(false);
@@ -350,6 +355,10 @@ function AppShell() {
           setAuthModalOpen(false);
         }
       } else {
+        const pendingRole = intendedRoleRef.current || getPendingPortalRole();
+        if (pendingRole) {
+          setAuthModalRole(pendingRole);
+        }
         setProfile(null);
         setAuthModalMode('register');
         setAuthModalOpen(true);
@@ -648,6 +657,7 @@ function AppShell() {
     setRoleSwitchTarget(null);
     intendedRoleRef.current = null;
     setIntendedRole(null);
+    clearPendingPortalRole();
     setMobileMenuOpen(false);
     setCartOpen(false);
     setAiDrawerOpen(false);
@@ -660,8 +670,9 @@ function AppShell() {
     await handleLogout();
     intendedRoleRef.current = targetRole;
     setIntendedRole(targetRole);
+    savePendingPortalRole(targetRole);
     setAuthModalRole(targetRole);
-    setAuthModalMode('login');
+    setAuthModalMode('register');
     setAuthModalOpen(true);
   };
 
@@ -995,14 +1006,14 @@ function AppShell() {
                 <button
                   type="button"
                   onClick={() => openRoleAuth('vendor', 'login')}
-                  className="hidden lg:inline-block text-xs text-[var(--muted-foreground)] hover:text-[var(--primary)] whitespace-nowrap shrink-0 cursor-pointer ml-auto"
+                  className="hidden md:inline-block text-xs text-[var(--muted-foreground)] hover:text-[var(--primary)] whitespace-nowrap shrink-0 cursor-pointer ml-auto"
                 >
                   Vendor Portal
                 </button>
                 <button
                   type="button"
                   onClick={() => openRoleAuth('delivery', 'login')}
-                  className="hidden lg:inline-block text-xs text-[var(--muted-foreground)] hover:text-[var(--primary)] whitespace-nowrap shrink-0 cursor-pointer"
+                  className="hidden md:inline-block text-xs text-[var(--muted-foreground)] hover:text-[var(--primary)] whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Rider Portal
                 </button>
@@ -1498,6 +1509,7 @@ function AppShell() {
         initialRole={authModalRole}
         initialMode={authModalMode}
         onSelectIntendedRole={(r) => {
+          savePendingPortalRole(r);
           if (!firebaseUser) {
             intendedRoleRef.current = r;
             setIntendedRole(r);
@@ -1508,10 +1520,15 @@ function AppShell() {
           registrationPendingRef.current = pending;
         }}
         onLogout={handleLogout}
-        onSaved={(savedRole) => {
+        onSaved={(savedProfile) => {
+          clearPendingPortalRole();
+          intendedRoleRef.current = null;
+          setIntendedRole(null);
           setRoleAccessBanner(null);
           setRoleSwitchTarget(null);
-          window.history.replaceState(null, '', roleToHash(savedRole));
+          setProfile(savedProfile);
+          setProfileLoaded(true);
+          window.history.replaceState(null, '', roleToHash(savedProfile.role));
         }}
       />
 

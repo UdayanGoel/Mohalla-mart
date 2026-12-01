@@ -14,32 +14,29 @@ import {
   ExternalLink,
 } from 'lucide-react';
 import {
-  doc,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
-  writeBatch,
-} from 'firebase/firestore';
-import {
   type ConfirmationResult,
   type RecaptchaVerifier,
   type User,
 } from 'firebase/auth';
 import {
   createPhoneRecaptcha,
-  db,
   getFirebaseConsoleAuthUrl,
-  handleFirestoreError,
   isValidE164Phone,
   logoutUser,
-  makeId,
   normalizePhoneE164,
-  OperationType,
   sendPhoneOtp,
   signInWithGoogle,
   verifyPhoneOtp,
 } from '../lib/firebase';
-import { DEFAULT_CENTER, GENERATED_ASSETS } from '../lib/geo';
+import { DEFAULT_CENTER } from '../lib/geo';
+import {
+  formatRegistrationError,
+  registerCustomerAccount,
+  registerDeliveryPartnerAccount,
+  registerVendorAccount,
+  updateExistingAccountProfile,
+} from '../lib/registration';
+import { getPendingPortalRole, savePendingPortalRole } from '../lib/roleAccess';
 import {
   FIELD_LIMITS,
   MARKET_CATEGORIES,
@@ -60,7 +57,7 @@ interface AuthOnboardingModalProps {
   onSelectIntendedRole?: (role: UserRole) => void;
   onRegistrationPending?: (pending: boolean) => void;
   onLogout?: () => Promise<void> | void;
-  onSaved: (role: UserRole) => void;
+  onSaved: (savedProfile: UserProfile) => void;
 }
 
 const ROLE_OPTIONS: Array<{
@@ -205,9 +202,14 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
   onSaved,
 }) => {
   const [authMode, setAuthMode] = useState<'login' | 'register'>(initialMode);
-  const [role, setRole] = useState<UserRole>(profile?.role || initialRole);
+  const [role, setRole] = useState<UserRole>(
+    () => profile?.role || (!profile && getPendingPortalRole()) || initialRole
+  );
   const [displayName, setDisplayName] = useState<string>(
-    profile?.displayName || firebaseUser?.displayName || ''
+    profile?.name || profile?.displayName || firebaseUser?.displayName || ''
+  );
+  const [emailInput, setEmailInput] = useState<string>(
+    profile?.email || privateInfo?.email || firebaseUser?.email || ''
   );
   const [phone, setPhone] = useState<string>(
     privateInfo?.phone || firebaseUser?.phoneNumber || ''
@@ -249,6 +251,8 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const wasOpenRef = useRef(false);
+  const prevInitialRoleRef = useRef<UserRole>(initialRole);
 
   const clearRecaptcha = () => {
     if (recaptchaVerifierRef.current) {
@@ -266,27 +270,75 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) {
+      wasOpenRef.current = false;
       clearRecaptcha();
       return;
     }
-    setAuthMode(initialMode);
-    setRole(profile?.role || initialRole);
-    setDisplayName(profile?.displayName || firebaseUser?.displayName || '');
-    setPhone(
-      privateInfo?.phone || firebaseUser?.phoneNumber || ''
-    );
-    setNeighborhood(profile?.neighborhood || DEFAULT_CENTER.neighborhood);
-    setLat(profile?.lat ?? DEFAULT_CENTER.lat);
-    setLng(profile?.lng ?? DEFAULT_CENTER.lng);
-    setVehicleType(profile?.vehicleType || VEHICLE_OPTIONS[0]);
-    setIsAvailableForDelivery(profile?.isAvailableForDelivery ?? true);
-    setConfirmationResult(null);
-    setSentPhoneE164(null);
-    setOtpCode('');
-    setResendCooldown(0);
-    setPhoneConsoleHint(false);
-    setError(null);
-  }, [isOpen, initialMode, initialRole, profile, firebaseUser, privateInfo?.phone]);
+
+    const justOpened = !wasOpenRef.current;
+    const parentChangedRole = prevInitialRoleRef.current !== initialRole;
+    wasOpenRef.current = true;
+    prevInitialRoleRef.current = initialRole;
+
+    if (profile?.role) {
+      // Existing user: always lock modal role to Firestore's registered role
+      setRole(profile.role);
+    } else if (justOpened || parentChangedRole) {
+      // New sign-up or portal button click: honor pending role without falling back to 'customer'
+      const nextRole = parentChangedRole
+        ? initialRole
+        : getPendingPortalRole() || initialRole;
+      setRole(nextRole);
+      setAuthMode(initialMode);
+    }
+
+    if (justOpened) {
+      setDisplayName(
+        profile?.name || profile?.displayName || firebaseUser?.displayName || ''
+      );
+      setEmailInput(
+        profile?.email || privateInfo?.email || firebaseUser?.email || ''
+      );
+      setPhone(privateInfo?.phone || firebaseUser?.phoneNumber || '');
+      setNeighborhood(profile?.neighborhood || DEFAULT_CENTER.neighborhood);
+      setLat(profile?.lat ?? DEFAULT_CENTER.lat);
+      setLng(profile?.lng ?? DEFAULT_CENTER.lng);
+      setVehicleType(profile?.vehicleType || VEHICLE_OPTIONS[0]);
+      setIsAvailableForDelivery(profile?.isAvailableForDelivery ?? true);
+      setConfirmationResult(null);
+      setSentPhoneE164(null);
+      setOtpCode('');
+      setResendCooldown(0);
+      setPhoneConsoleHint(false);
+      setError(null);
+    } else {
+      setDisplayName((prev) =>
+        prev ||
+        profile?.name ||
+        profile?.displayName ||
+        firebaseUser?.displayName ||
+        ''
+      );
+      setEmailInput((prev) =>
+        prev ||
+        profile?.email ||
+        privateInfo?.email ||
+        firebaseUser?.email ||
+        ''
+      );
+      setPhone((prev) =>
+        prev || privateInfo?.phone || firebaseUser?.phoneNumber || ''
+      );
+    }
+  }, [
+    isOpen,
+    initialMode,
+    initialRole,
+    profile,
+    firebaseUser,
+    privateInfo?.email,
+    privateInfo?.phone,
+  ]);
 
   useEffect(() => {
     if (!isOpen || !privateInfo) return;
@@ -323,6 +375,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
 
   const handleSelectPortalRole = (nextRole: UserRole) => {
     setRole(nextRole);
+    savePendingPortalRole(nextRole);
     onSelectIntendedRole?.(nextRole);
     setError(null);
   };
@@ -340,6 +393,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
     setLoading(true);
     setError(null);
     setPhoneConsoleHint(false);
+    savePendingPortalRole(role);
     onSelectIntendedRole?.(role);
 
     try {
@@ -377,6 +431,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
 
     setLoading(true);
     setError(null);
+    savePendingPortalRole(role);
     onSelectIntendedRole?.(role);
 
     try {
@@ -399,11 +454,15 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
     setLoading(true);
     setError(null);
     setPhoneConsoleHint(false);
+    savePendingPortalRole(role);
     onSelectIntendedRole?.(role);
     try {
       const user = await signInWithGoogle();
       if (!displayName && user.displayName) {
         setDisplayName(user.displayName);
+      }
+      if (!emailInput && user.email) {
+        setEmailInput(user.email);
       }
     } catch (err) {
       setError(
@@ -420,39 +479,6 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
     e.preventDefault();
     if (!firebaseUser) return;
 
-    const cleanName = displayName.trim().slice(0, FIELD_LIMITS.DISPLAY_NAME_MAX);
-    const trimmedNeighborhood = neighborhood.trim();
-    const cleanNeighborhood = (
-      trimmedNeighborhood.length >= 2
-        ? trimmedNeighborhood
-        : DEFAULT_CENTER.neighborhood
-    ).slice(0, FIELD_LIMITS.NEIGHBORHOOD_MAX);
-    const cleanAddress = (
-      address.trim() || 'Block B, Central Market Road'
-    ).slice(0, FIELD_LIMITS.ADDRESS_MAX);
-    const cleanPhone = (
-      phone.trim() ||
-      firebaseUser.phoneNumber ||
-      ''
-    ).slice(0, 30);
-
-    if (cleanName.length < 2) {
-      setError('Please enter your full name (at least 2 characters).');
-      return;
-    }
-
-    if (!profile && role === 'vendor' && shopName.trim().length < 2) {
-      setError(
-        'Please enter your storefront shop name (at least 2 characters).'
-      );
-      return;
-    }
-
-    if (cleanAddress.length < 3) {
-      setError('Please enter a valid address (at least 3 characters).');
-      return;
-    }
-
     setLoading(true);
     setError(null);
     if (!profile) {
@@ -461,125 +487,68 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
 
     try {
       if (profile) {
-        // Existing registered user: role is strictly immutable; update mutable fields only
-        const updatePayload: Record<string, unknown> = {
-          displayName: cleanName,
-          neighborhood: cleanNeighborhood,
+        const updatedProfile = await updateExistingAccountProfile(profile, {
+          firebaseUser,
+          name: displayName,
+          email: emailInput,
+          phone,
+          neighborhood,
+          address,
           lat,
           lng,
-          isAvailableForDelivery:
-            profile.role === 'delivery' ? isAvailableForDelivery : false,
-          updatedAt: serverTimestamp(),
-        };
-        if (firebaseUser.photoURL) {
-          updatePayload.photoURL = firebaseUser.photoURL.slice(0, 2000);
-        }
-        if (profile.role === 'delivery') {
-          updatePayload.vehicleType = vehicleType.slice(0, 40);
-        }
-
-        await updateDoc(doc(db, 'users', firebaseUser.uid), updatePayload).catch(
-          (err) =>
-            handleFirestoreError(
-              err,
-              OperationType.UPDATE,
-              `users/${firebaseUser.uid}`
-            )
-        );
-
-        await setDoc(
-          doc(db, 'users', firebaseUser.uid, 'private', 'contact'),
-          {
-            uid: firebaseUser.uid,
-            email: (firebaseUser.email || '').slice(0, 200),
-            phone: cleanPhone,
-            savedAddress: cleanAddress,
-            savedLat: lat,
-            savedLng: lng,
-            updatedAt: serverTimestamp(),
-          },
-          { merge: true }
-        ).catch((err) =>
-          handleFirestoreError(
-            err,
-            OperationType.WRITE,
-            `users/${firebaseUser.uid}/private/contact`
-          )
-        );
-
-        onSaved(profile.role);
+          vehicleType,
+          isAvailableForDelivery,
+        });
+        onSaved(updatedProfile);
         onClose();
         return;
       }
 
-      // New user registration: create users/{uid} + users/{uid}/private/contact atomically
-      const userPayload: Record<string, unknown> = {
-        uid: firebaseUser.uid,
-        displayName: cleanName,
-        role,
-        neighborhood: cleanNeighborhood,
-        lat,
-        lng,
-        isAvailableForDelivery:
-          role === 'delivery' ? isAvailableForDelivery : false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (firebaseUser.photoURL) {
-        userPayload.photoURL = firebaseUser.photoURL.slice(0, 2000);
-      }
-      if (role === 'delivery') {
-        userPayload.vehicleType = vehicleType.slice(0, 40);
-      }
-
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'users', firebaseUser.uid), userPayload);
-      batch.set(doc(db, 'users', firebaseUser.uid, 'private', 'contact'), {
-        uid: firebaseUser.uid,
-        email: (firebaseUser.email || '').slice(0, 200),
-        phone: cleanPhone,
-        savedAddress: cleanAddress,
-        savedLat: lat,
-        savedLng: lng,
-        updatedAt: serverTimestamp(),
-      });
-
-      await batch.commit().catch((err) =>
-        handleFirestoreError(
-          err,
-          OperationType.CREATE,
-          `users/${firebaseUser.uid}`
-        )
-      );
-
-      // If registering as a Vendor, create initial storefront immediately after user role exists
+      // New user registration: route strictly to the role-specific registration function
+      let savedProfile: UserProfile;
       if (role === 'vendor') {
-        const vendorId = makeId('shop');
-        await setDoc(doc(db, 'vendors', vendorId), {
-          id: vendorId,
-          ownerId: firebaseUser.uid,
-          shopName: shopName.trim().slice(0, FIELD_LIMITS.SHOP_NAME_MAX),
-          category: shopCategory,
-          description:
-            'Local neighbourhood storefront on Mohalla Mart offering fresh everyday essentials.',
-          address: cleanAddress.slice(0, 250),
-          neighborhood: cleanNeighborhood.slice(0, FIELD_LIMITS.NEIGHBORHOOD_MAX),
+        savedProfile = await registerVendorAccount({
+          firebaseUser,
+          name: displayName,
+          email: emailInput,
+          phone,
+          neighborhood,
+          address,
           lat,
           lng,
-          imageUrl: GENERATED_ASSETS.shopGreens,
-          isOpen: true,
-          deliveryRadiusKm: 10,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        }).catch((err) =>
-          handleFirestoreError(err, OperationType.CREATE, `vendors/${vendorId}`)
-        );
+          shopName,
+          shopCategory,
+        });
+      } else if (role === 'delivery') {
+        savedProfile = await registerDeliveryPartnerAccount({
+          firebaseUser,
+          name: displayName,
+          email: emailInput,
+          phone,
+          neighborhood,
+          address,
+          lat,
+          lng,
+          vehicleType,
+          isAvailableForDelivery,
+        });
+      } else {
+        savedProfile = await registerCustomerAccount({
+          firebaseUser,
+          name: displayName,
+          email: emailInput,
+          phone,
+          neighborhood,
+          address,
+          lat,
+          lng,
+        });
       }
 
-      onSaved(role);
+      onSaved(savedProfile);
       onClose();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not save profile.');
+      setError(formatRegistrationError(err));
     } finally {
       onRegistrationPending?.(false);
       setLoading(false);
@@ -1057,6 +1026,31 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                     className="w-full px-3.5 min-h-[44px] text-sm border border-[var(--border)] rounded-[8px] focus:outline-none focus:border-[var(--primary)]"
                   />
                 </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-xs font-semibold text-[var(--forest)]">
+                    Email Address
+                  </label>
+                  {firebaseUser.email && (
+                    <span className="text-[11px] font-semibold text-[var(--primary)] inline-flex items-center gap-1">
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      Google Verified
+                    </span>
+                  )}
+                </div>
+                <input
+                  type="email"
+                  maxLength={200}
+                  readOnly={Boolean(firebaseUser.email)}
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  placeholder="vendor@example.com (optional for phone sign-up)"
+                  className={`w-full px-3.5 min-h-[44px] text-sm border border-[var(--border)] rounded-[8px] focus:outline-none focus:border-[var(--primary)] ${
+                    firebaseUser.email ? 'bg-[var(--muted)] text-[var(--muted-foreground)]' : 'bg-white'
+                  }`}
+                />
               </div>
 
               {/* Vendor-specific initial storefront registration */}

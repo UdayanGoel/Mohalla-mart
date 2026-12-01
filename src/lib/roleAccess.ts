@@ -24,6 +24,41 @@ export function parseHashRole(hash: string): UserRole | null {
   return normalizeUserRole(clean);
 }
 
+const PENDING_ROLE_STORAGE_KEY = 'mohalla_mart_pending_portal_role';
+
+export function savePendingPortalRole(role: UserRole): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.setItem(PENDING_ROLE_STORAGE_KEY, role);
+    }
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+}
+
+export function getPendingPortalRole(): UserRole | null {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      return normalizeUserRole(
+        window.sessionStorage.getItem(PENDING_ROLE_STORAGE_KEY)
+      );
+    }
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+  return null;
+}
+
+export function clearPendingPortalRole(): void {
+  try {
+    if (typeof window !== 'undefined' && window.sessionStorage) {
+      window.sessionStorage.removeItem(PENDING_ROLE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore sessionStorage restrictions
+  }
+}
+
 export type DashboardViewTarget =
   | 'loading'
   | 'register'
