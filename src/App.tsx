@@ -218,7 +218,12 @@ function AppShell() {
     const unsubVendors = onSnapshot(
       query(collection(db, 'vendors'), where('lat', '>=', -90)),
       (snap) => {
-        setVendors(snap.docs.map((d) => d.data() as VendorShop));
+        setVendors(
+          snap.docs.map((d) => {
+            const data = d.data() as VendorShop;
+            return { ...data, id: data.id || d.id };
+          })
+        );
         setVendorsLoaded(true);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'vendors')
@@ -227,7 +232,12 @@ function AppShell() {
     const unsubProducts = onSnapshot(
       query(collection(db, 'products'), where('price', '>', 0)),
       (snap) => {
-        setProducts(snap.docs.map((d) => d.data() as Product));
+        setProducts(
+          snap.docs.map((d) => {
+            const data = d.data() as Product;
+            return { ...data, id: data.id || d.id };
+          })
+        );
         setProductsLoaded(true);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'products')
@@ -977,10 +987,11 @@ function AppShell() {
               onClick={() => {
                 setSelectedVendorId(null);
                 setSelectedLocalShopId(null);
-                setCustomerSection('local_market');
+                setHeaderCategory('All');
+                setCustomerSection('shops');
               }}
               className={`text-[11px] sm:text-xs whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                customerSection === 'local_market'
+                customerSection === 'shops' || customerSection === 'local_market'
                   ? 'text-[var(--primary)] font-semibold'
                   : 'text-[var(--muted-foreground)] hover:text-[var(--primary)]'
               }`}
@@ -1083,7 +1094,8 @@ function AppShell() {
                   onClick={() => {
                     setSelectedVendorId(null);
                     setSelectedLocalShopId(null);
-                    setCustomerSection('local_market');
+                    setHeaderCategory('All');
+                    setCustomerSection('shops');
                     setMobileMenuOpen(false);
                   }}
                   className="min-h-[44px] px-3 py-2 rounded-[8px] bg-[var(--secondary)] text-left font-semibold text-[var(--primary)] hover:bg-[var(--mint)]"
@@ -1318,8 +1330,18 @@ function AppShell() {
             deliveries={deliveries}
             assignedOrders={deliveryOrders}
           />
-        ) : (customerSection === 'local_market' ||
-            (customerSection === 'shops' && vendors.length === 0)) &&
+        ) : (customerSection === 'local_market' || customerSection === 'shops') &&
+          !vendorsLoaded &&
+          !selectedVendorId ? (
+          <div className="page-width py-16 text-center space-y-3">
+            <Loader2 className="w-7 h-7 text-[var(--primary)] animate-spin mx-auto" />
+            <p className="text-xs text-[var(--muted-foreground)]">
+              Loading neighbourhood shops from Firestore...
+            </p>
+          </div>
+        ) : (customerSection === 'local_market' || customerSection === 'shops') &&
+          vendorsLoaded &&
+          vendors.length === 0 &&
           !selectedVendorId ? (
           <LocalMarketplaceSection
             initialShopId={selectedLocalShopId}
@@ -1328,7 +1350,7 @@ function AppShell() {
         ) : (
           <CustomerMarketplace
             activeSection={
-              customerSection === 'local_market' ? 'discover' : customerSection
+              customerSection === 'local_market' ? 'shops' : customerSection
             }
             onChangeSection={(sec) => {
               if (sec === 'orders' && !firebaseUser) {
@@ -1339,9 +1361,15 @@ function AppShell() {
               setCustomerSection(sec);
             }}
             onOpenLocalMarket={(shopId) => {
+              if (shopId && vendors.some((v) => v.id === shopId)) {
+                setSelectedLocalShopId(null);
+                setSelectedVendorId(shopId);
+                return;
+              }
               setSelectedVendorId(null);
               setSelectedLocalShopId(shopId ?? null);
-              setCustomerSection('local_market');
+              setHeaderCategory('All');
+              setCustomerSection('shops');
             }}
             firebaseUser={firebaseUser}
             profile={profile}
@@ -1385,7 +1413,8 @@ function AppShell() {
               onClick={() => {
                 setSelectedVendorId(null);
                 setSelectedLocalShopId(null);
-                setCustomerSection('local_market');
+                setHeaderCategory('All');
+                setCustomerSection('shops');
               }}
               className="hover:text-[var(--primary)] cursor-pointer"
             >
@@ -1465,7 +1494,8 @@ function AppShell() {
               onClick={() => {
                 setSelectedVendorId(null);
                 setSelectedLocalShopId(null);
-                setCustomerSection('local_market');
+                setHeaderCategory('All');
+                setCustomerSection('shops');
               }}
               className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium cursor-pointer ${
                 customerSection === 'local_market' || customerSection === 'shops'
@@ -1648,7 +1678,8 @@ function AppShell() {
             onBrowseShops={() => {
               setSelectedVendorId(null);
               setSelectedLocalShopId(null);
-              setCustomerSection('local_market');
+              setHeaderCategory('All');
+              setCustomerSection('shops');
             }}
           />
         </>

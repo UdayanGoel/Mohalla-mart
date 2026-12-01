@@ -527,22 +527,62 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
     return map;
   }, [products]);
 
+  const vendorIdSet = useMemo(() => new Set(vendors.map((v) => v.id)), [vendors]);
+
+  const resolveVendorIdForProduct = (product: Product): string => {
+    if (vendorIdSet.has(product.vendorId)) return product.vendorId;
+    const byOwner = vendors.find((v) => v.ownerId === product.vendorOwnerId);
+    return byOwner ? byOwner.id : product.vendorId;
+  };
+
   const vendorCategoriesMap = useMemo(() => {
     const map: Record<string, Set<string>> = {};
     for (const p of products) {
-      if (!map[p.vendorId]) map[p.vendorId] = new Set();
-      map[p.vendorId].add(p.category.toLowerCase());
+      const targetVendorId = resolveVendorIdForProduct(p);
+      if (!map[targetVendorId]) map[targetVendorId] = new Set();
+      map[targetVendorId].add(p.category.toLowerCase());
     }
     return map;
-  }, [products]);
+  }, [products, vendors, vendorIdSet]);
+
+  const vendorProductCountMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const p of products) {
+      const targetVendorId = resolveVendorIdForProduct(p);
+      map[targetVendorId] = (map[targetVendorId] ?? 0) + 1;
+    }
+    return map;
+  }, [products, vendors, vendorIdSet]);
+
+  const vendorProductsIndexMap = useMemo(() => {
+    const map: Record<string, Product[]> = {};
+    for (const p of products) {
+      const targetVendorId = resolveVendorIdForProduct(p);
+      if (!map[targetVendorId]) map[targetVendorId] = [];
+      map[targetVendorId].push(p);
+    }
+    return map;
+  }, [products, vendors, vendorIdSet]);
+
+  const getSafeVendorCoords = (v: VendorShop) => ({
+    lat:
+      typeof v.lat === 'number' && Number.isFinite(v.lat)
+        ? v.lat
+        : DEFAULT_CENTER.lat,
+    lng:
+      typeof v.lng === 'number' && Number.isFinite(v.lng)
+        ? v.lng
+        : DEFAULT_CENTER.lng,
+  });
 
   const distanceMatchedVendorIds = useMemo(() => {
     return new Set(
       vendors
         .filter((v) => {
           if (maxDistanceKm >= 50) return true;
+          const coords = getSafeVendorCoords(v);
           return (
-            haversineKm(activeCoords.lat, activeCoords.lng, v.lat, v.lng) <=
+            haversineKm(activeCoords.lat, activeCoords.lng, coords.lat, coords.lng) <=
             maxDistanceKm
           );
         })
@@ -554,26 +594,39 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
     const shopQ = shopSearchQuery.trim().toLowerCase();
     const catLower = selectedCategory.toLowerCase();
     return vendors
-      .map((v) => ({
-        vendor: v,
-        distance: haversineKm(activeCoords.lat, activeCoords.lng, v.lat, v.lng),
-      }))
+      .map((v) => {
+        const coords = getSafeVendorCoords(v);
+        return {
+          vendor: v,
+          distance: haversineKm(
+            activeCoords.lat,
+            activeCoords.lng,
+            coords.lat,
+            coords.lng
+          ),
+        };
+      })
       .filter(({ vendor, distance }) => {
         if (maxDistanceKm < 50 && distance > maxDistanceKm) return false;
         if (selectedCategory !== 'All') {
-          const matchesShopCat = vendor.category.toLowerCase() === catLower;
+          const matchesShopCat =
+            (vendor.category || '').toLowerCase() === catLower;
           const hasCatProduct = vendorCategoriesMap[vendor.id]?.has(catLower);
           if (!matchesShopCat && !hasCatProduct) {
             return false;
           }
         }
         if (shopQ) {
-          const matchesSearch =
+          const matchesShop =
             vendor.shopName.toLowerCase().includes(shopQ) ||
-            vendor.neighborhood.toLowerCase().includes(shopQ) ||
-            vendor.category.toLowerCase().includes(shopQ) ||
-            (vendor.description || '').toLowerCase().includes(shopQ);
-          if (!matchesSearch) return false;
+            (vendor.neighborhood || '').toLowerCase().includes(shopQ) ||
+            (vendor.category || '').toLowerCase().includes(shopQ) ||
+            (vendor.description || '').toLowerCase().includes(shopQ) ||
+            (vendor.address || '').toLowerCase().includes(shopQ);
+          const matchesVendorProduct = (
+            vendorProductsIndexMap[vendor.id] || []
+          ).some((p) => p.name.toLowerCase().includes(shopQ));
+          if (!matchesShop && !matchesVendorProduct) return false;
         }
         return true;
       })
@@ -584,6 +637,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
     maxDistanceKm,
     selectedCategory,
     vendorCategoriesMap,
+    vendorProductsIndexMap,
     shopSearchQuery,
   ]);
 
@@ -746,7 +800,10 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
   }, [selectedCategory, shopSearchQuery]);
 
   const selectedVendor = useMemo(
-    () => vendors.find((v) => v.id === selectedVendorId) || null,
+    () =>
+      vendors.find(
+        (v) => v.id === selectedVendorId || v.ownerId === selectedVendorId
+      ) || null,
     [vendors, selectedVendorId]
   );
 
@@ -757,13 +814,19 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
         ? (ts as { toMillis: () => number }).toMillis()
         : 0;
     return products
-      .filter((p) => p.vendorId === selectedVendor.id)
+      .filter(
+        (p) =>
+          p.vendorId === selectedVendor.id ||
+          (!vendorIdSet.has(p.vendorId) &&
+            Boolean(selectedVendor.ownerId) &&
+            p.vendorOwnerId === selectedVendor.ownerId)
+      )
       .sort(
         (a, b) =>
           getCreatedMillis(b.createdAt || b.updatedAt) -
           getCreatedMillis(a.createdAt || a.updatedAt)
       );
-  }, [products, selectedVendor]);
+  }, [products, selectedVendor, vendorIdSet]);
 
   const selectedVendorReviews = useMemo(
     () =>
@@ -1249,11 +1312,12 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
   // --- Shop Detail View ---
   if (selectedVendor) {
     const stat = vendorStats[selectedVendor.id];
+    const safeCoords = getSafeVendorCoords(selectedVendor);
     const dist = haversineKm(
       activeCoords.lat,
       activeCoords.lng,
-      selectedVendor.lat,
-      selectedVendor.lng
+      safeCoords.lat,
+      safeCoords.lng
     );
 
     return (
@@ -1726,7 +1790,11 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                         className="h-11 px-4 rounded-[8px] bg-white/75 hover:bg-white text-[var(--forest)] border border-[var(--primary)]/20 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <Store className="w-3.5 h-3.5 text-[var(--primary)]" />
-                        <span>Browse 6 Local Shops</span>
+                        <span>
+                          {vendors.length > 0
+                            ? `Browse Local Shops (${vendors.length})`
+                            : 'Browse 6 Local Shops'}
+                        </span>
                       </button>
                     )}
                   </div>
@@ -2141,7 +2209,9 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                       qtyInCart={cartQtyMap[product.id] || 0}
                       onAdd={() => void handleAddToCart(product)}
                       onStep={(d) => void handleStepCart(product.id, d)}
-                      onClickVendor={() => onSelectVendorId(product.vendorId)}
+                      onClickVendor={() =>
+                        onSelectVendorId(resolveVendorIdForProduct(product))
+                      }
                       onInspect={() => setActiveProduct(product)}
                     />
                   ))}
@@ -2287,7 +2357,9 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h2 className="font-display text-[19px] sm:text-[22px] font-bold text-[var(--forest)] tracking-tight">
-                  Good shops. Great neighbours.
+                  {activeSection === 'shops'
+                    ? 'Registered Local Stores'
+                    : 'Good shops. Great neighbours.'}
                 </h2>
                 <p className="flex items-center gap-1.5 text-[11px] sm:text-xs text-[var(--muted-foreground)] mt-1 tabular-nums">
                   <MapPin className="w-3 h-3 text-[var(--primary)]" />
@@ -2296,7 +2368,9 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                       ? selectedCategory === 'All'
                         ? `Discover local favourites around ${browseLocation.neighborhood.split(',')[0]} · ${filteredLocalShops.length} shops`
                         : `${filteredLocalShops.length} ${filteredLocalShops.length === 1 ? 'shop' : 'shops'} in ${selectedCategory}`
-                      : `${filteredVendors.length} local stores within ${
+                      : `${filteredVendors.length} local ${
+                          filteredVendors.length === 1 ? 'store' : 'stores'
+                        } within ${
                           maxDistanceKm === 50 ? 'all areas' : `${maxDistanceKm} km`
                         }`}
                   </span>
@@ -2365,7 +2439,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                   </div>
                 )}
 
-                {onOpenLocalMarket && (
+                {activeSection !== 'shops' && onOpenLocalMarket && (
                   <button
                     type="button"
                     onClick={() => onOpenLocalMarket()}
@@ -2440,6 +2514,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
                 {filteredVendors.map(({ vendor, distance }) => {
                   const stat = vendorStats[vendor.id];
+                  const itemCount = vendorProductCountMap[vendor.id] ?? 0;
                   return (
                     <div
                       key={vendor.id}
@@ -2462,8 +2537,21 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                           onError={(e) => {
                             e.currentTarget.src = GENERATED_ASSETS.shopGreens;
                           }}
-                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
+                          className={`w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200 ${
+                            vendor.isOpen === false ? 'grayscale-[40%] opacity-90' : ''
+                          }`}
                         />
+                        <div className="absolute top-2.5 left-2.5">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded-[4px] text-[10px] font-semibold tracking-wide shadow-xs ${
+                              vendor.isOpen !== false
+                                ? 'bg-[var(--primary)] text-white'
+                                : 'bg-[var(--forest)]/90 text-white/90'
+                            }`}
+                          >
+                            {vendor.isOpen !== false ? 'Open now' : 'Closed'}
+                          </span>
+                        </div>
                       </div>
                       <div className="p-4 flex-1 flex flex-col justify-between space-y-2.5">
                         <div>
@@ -2492,6 +2580,9 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                             ) : (
                               <span>{formatDistanceKm(distance)}</span>
                             )}
+                            <span className="text-[var(--muted-foreground)]">
+                              · {itemCount} {itemCount === 1 ? 'item' : 'items'}
+                            </span>
                           </span>
                         </div>
                       </div>
@@ -2999,7 +3090,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
           onAdd={() => void handleAddToCart(activeProduct)}
           onStep={(d) => void handleStepCart(activeProduct.id, d)}
           onVisitVendor={() => {
-            const vid = activeProduct.vendorId;
+            const vid = resolveVendorIdForProduct(activeProduct);
             setActiveProduct(null);
             onSelectVendorId(vid);
           }}
