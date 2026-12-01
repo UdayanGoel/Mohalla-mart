@@ -41,7 +41,7 @@ export const SetupGuideModal: React.FC<SetupGuideModalProps> = ({
             </h3>
             <ul className="list-disc pl-5 space-y-1.5 text-xs sm:text-sm">
               <li>
-                <span className="font-semibold text-slate-900">Firebase</span>: Configured via <span className="font-mono">firebase-applet-config.json</span> with Phone Number OTP &amp; Google Sign-In, Cloud Firestore (<span className="font-mono">firestore.rules</span>), and Firebase Storage (<span className="font-mono">storage.rules</span>) for shop &amp; product images.
+                <span className="font-semibold text-slate-900">Firebase (Spark Free Plan)</span>: Configured via <span className="font-mono">firebase-applet-config.json</span> with Phone Number OTP &amp; Google Sign-In and Cloud Firestore (<span className="font-mono">firestore.rules</span>). Shop and product image URLs are stored directly in Firestore with no Firebase Storage or Blaze plan required.
               </li>
               <li>
                 <span className="font-semibold text-slate-900">Gemini AI</span>: Uses server-side <span className="font-mono">GEMINI_API_KEY</span> via <span className="font-mono">/api/ai/*</span> routes (never exposed in browser code).
@@ -66,7 +66,7 @@ export const SetupGuideModal: React.FC<SetupGuideModalProps> = ({
               <div className="p-3.5 rounded-xl bg-[#F7F9F8] border border-slate-200">
                 <div className="font-bold text-[#0C831F]">Step A · Vendor Registration &amp; Catalog</div>
                 <p className="mt-1">
-                  Open <strong>Sign Up &rarr; Vendor</strong> and verify via Phone OTP or Google. Enter your shop profile (or click <strong>Seed Sample Shop &amp; Products</strong>), upload product photos via Firebase Storage, and generate descriptions with Gemini AI.
+                  Open <strong>Sign Up &rarr; Vendor</strong> and verify via Phone OTP or Google. Enter your shop profile (or click <strong>Seed Sample Shop &amp; Products</strong>), add products with an image URL or curated preset, and generate descriptions with Gemini AI.
                 </p>
               </div>
               <div className="p-3.5 rounded-xl bg-[#F7F9F8] border border-slate-200">

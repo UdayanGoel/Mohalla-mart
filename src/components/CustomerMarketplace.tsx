@@ -801,7 +801,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                 name: product.name,
                 price: product.price,
                 unit: product.unit,
-                quantity: Math.min(product.stock, i.quantity + 1),
+                quantity: Math.min(50, product.stock, i.quantity + 1),
               }
             : i
         )
@@ -827,7 +827,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
     if (delta > 0 && (!prod || !prod.isAvailable || prod.stock <= 0)) {
       return;
     }
-    const maxStock = prod ? prod.stock : 50;
+    const maxStock = prod ? Math.min(50, prod.stock) : 50;
     const nextItems = cartItems
       .map((item) => {
         if (item.productId !== productId) return item;
@@ -848,7 +848,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
 
   const handleSetCartQuantity = async (productId: string, quantity: number) => {
     const prod = productMap[productId];
-    const maxStock = prod ? prod.stock : 50;
+    const maxStock = prod ? Math.min(50, prod.stock) : 50;
     const clamped = Math.max(0, Math.min(maxStock, quantity));
     const nextItems = cartItems
       .map((item) =>
@@ -1242,6 +1242,9 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
               src={selectedVendor.imageUrl || GENERATED_ASSETS.shopGreens}
               alt={selectedVendor.shopName}
               referrerPolicy="no-referrer"
+              onError={(e) => {
+                e.currentTarget.src = GENERATED_ASSETS.shopGreens;
+              }}
               className="w-full h-full object-cover"
             />
           </div>
@@ -2413,6 +2416,9 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                           alt={`${vendor.shopName} storefront`}
                           loading="lazy"
                           referrerPolicy="no-referrer"
+                          onError={(e) => {
+                            e.currentTarget.src = GENERATED_ASSETS.shopGreens;
+                          }}
                           className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-200"
                         />
                       </div>
@@ -2595,7 +2601,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                     </div>
                     <input
                       type="text"
-                      value={checkoutAddress ?? privateInfo?.savedAddress ?? ''}
+                      value={checkoutAddress ?? privateInfo?.savedAddress ?? browseLocation.address ?? ''}
                       onChange={(e) => setCheckoutAddress(e.target.value)}
                       placeholder="Full delivery street address, flat/house no."
                       className="w-full min-h-[42px] px-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
@@ -2684,6 +2690,9 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                                     src={item.imageUrl || GENERATED_ASSETS.productBasket}
                                     alt={liveName}
                                     referrerPolicy="no-referrer"
+                                    onError={(e) => {
+                                      e.currentTarget.src = GENERATED_ASSETS.productBasket;
+                                    }}
                                     className="w-11 h-11 rounded-xl object-cover bg-slate-50 border border-slate-200 shrink-0"
                                   />
                                   <div className="min-w-0">
@@ -2968,6 +2977,9 @@ const ProductCard: React.FC<ProductCardProps> = ({
           alt={product.name}
           loading="lazy"
           referrerPolicy="no-referrer"
+          onError={(e) => {
+            e.currentTarget.src = GENERATED_ASSETS.productBasket;
+          }}
           className={`w-full h-full object-cover ${outOfStock ? 'grayscale opacity-65' : ''}`}
         />
       </div>

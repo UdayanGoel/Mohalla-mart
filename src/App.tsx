@@ -1410,7 +1410,7 @@ function AppShell() {
 
       {/* Modals & Drawers */}
       <AuthOnboardingModal
-        key={`${firebaseUser?.uid || 'anon'}_${profileLoaded}_${profile?.role || authModalRole}_${authModalMode}`}
+        key={firebaseUser?.uid || 'anon'}
         isOpen={authModalOpen}
         onClose={() => setAuthModalOpen(false)}
         firebaseUser={firebaseUser}
@@ -1418,7 +1418,10 @@ function AppShell() {
         privateInfo={privateInfo}
         initialRole={authModalRole}
         initialMode={authModalMode}
-        onSelectIntendedRole={(r) => setIntendedRole(r)}
+        onSelectIntendedRole={(r) => {
+          setIntendedRole(r);
+          setAuthModalRole(r);
+        }}
         onSaved={(savedRole) => {
           setRoleAccessBanner(null);
           window.history.replaceState(null, '', roleToHash(savedRole));
@@ -1442,7 +1445,7 @@ function AppShell() {
           const next = existing
             ? cartItems.map((i) =>
                 i.productId === prod.id
-                  ? { ...i, quantity: Math.min(prod.stock, i.quantity + 1) }
+                  ? { ...i, quantity: Math.min(50, prod.stock, i.quantity + 1) }
                   : i
               )
             : [

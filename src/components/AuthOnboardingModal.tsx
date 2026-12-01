@@ -81,7 +81,7 @@ const ROLE_OPTIONS: Array<{
     title: 'Vendor',
     desc: 'Open your shop profile, manage inventory & fulfill orders.',
     registerHint:
-      'Launch your neighbourhood storefront, upload products & manage orders.',
+      'Launch your neighbourhood storefront, list products & manage orders.',
     icon: Store,
   },
   {

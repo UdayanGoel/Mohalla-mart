@@ -7,7 +7,8 @@ import {
   Plus,
   Minus,
   Sparkles,
-  Upload,
+  Link2,
+  Image as ImageIcon,
   Trash2,
   Edit3,
   Check,
@@ -35,13 +36,15 @@ import {
   handleFirestoreError,
   makeId,
   OperationType,
-  uploadMarketplaceImage,
+  validateImageUrl,
 } from '../lib/firebase';
 import {
   DEFAULT_CENTER,
   formatDateTime,
   formatINR,
   GENERATED_ASSETS,
+  ROYALTY_FREE_PRODUCT_PRESETS,
+  ROYALTY_FREE_SHOP_PRESETS,
 } from '../lib/geo';
 import { seedVendorCatalog } from '../lib/seedMarketplace';
 import {
@@ -141,7 +144,6 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
   const [pAvailable, setPAvailable] = useState(true);
   const [generatingDesc, setGeneratingDesc] = useState(false);
   const [savingProduct, setSavingProduct] = useState(false);
-  const [uploadingImage, setUploadingImage] = useState(false);
   const [productError, setProductError] = useState<string | null>(null);
 
   // Delivery assignment selection per order
@@ -149,8 +151,8 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
     Record<string, string>
   >({});
   const [seedingSample, setSeedingSample] = useState(false);
-  const [shopImageSource, setShopImageSource] = useState<string | null>(null);
-  const [productImageSource, setProductImageSource] = useState<string | null>(null);
+  const [shopImagePreviewError, setShopImagePreviewError] = useState(false);
+  const [productImagePreviewError, setProductImagePreviewError] = useState(false);
   const [catalogCategoryFilter, setCatalogCategoryFilter] = useState<string>('All');
   const [updatingProductId, setUpdatingProductId] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
@@ -324,6 +326,10 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
     setSavingShop(true);
     setShopError(null);
     try {
+      const cleanShopImageUrl = validateImageUrl(
+        shopImageUrl,
+        GENERATED_ASSETS.shopGreens
+      );
       const vendorId = myVendor?.id || makeId('shop');
       if (myVendor) {
         await updateDoc(doc(db, 'vendors', vendorId), {
@@ -334,7 +340,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
           neighborhood: cleanNeigh,
           lat: shopLat,
           lng: shopLng,
-          imageUrl: shopImageUrl,
+          imageUrl: cleanShopImageUrl,
           isOpen: shopIsOpen,
           deliveryRadiusKm: 10,
           updatedAt: serverTimestamp(),
@@ -352,7 +358,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
           neighborhood: cleanNeigh,
           lat: shopLat,
           lng: shopLng,
-          imageUrl: shopImageUrl,
+          imageUrl: cleanShopImageUrl,
           isOpen: shopIsOpen,
           deliveryRadiusKm: 10,
           createdAt: serverTimestamp(),
@@ -361,6 +367,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
           handleFirestoreError(err, OperationType.CREATE, `vendors/${vendorId}`)
         );
       }
+      setShopImageUrl(cleanShopImageUrl);
       setTab('catalog');
     } catch (err) {
       setShopError(err instanceof Error ? err.message : 'Failed to save shop.');
@@ -371,7 +378,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
 
   const openProductModal = (prod?: Product) => {
     setProductError(null);
-    setProductImageSource(null);
+    setProductImagePreviewError(false);
     setPFeatures('');
     if (prod) {
       setEditingProduct(prod);
@@ -454,6 +461,10 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
     setSavingProduct(true);
     setProductError(null);
     try {
+      const cleanProductImageUrl = validateImageUrl(
+        pImageUrl,
+        GENERATED_ASSETS.productBasket
+      );
       const productId = editingProduct?.id || makeId('prod');
       if (editingProduct) {
         await updateDoc(doc(db, 'products', productId), {
@@ -463,7 +474,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
           price: Math.round(priceNum * 100) / 100,
           unit: pUnit.trim().slice(0, FIELD_LIMITS.UNIT_MAX) || 'unit',
           stock: stockNum,
-          imageUrl: pImageUrl,
+          imageUrl: cleanProductImageUrl,
           isAvailable: pAvailable,
           updatedAt: serverTimestamp(),
         }).catch((err) =>
@@ -481,7 +492,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
           price: Math.round(priceNum * 100) / 100,
           unit: pUnit.trim().slice(0, FIELD_LIMITS.UNIT_MAX) || 'unit',
           stock: stockNum,
-          imageUrl: pImageUrl,
+          imageUrl: cleanProductImageUrl,
           isAvailable: pAvailable,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
@@ -717,6 +728,9 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                   src={myVendor.imageUrl}
                   alt={myVendor.shopName}
                   referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    e.currentTarget.src = GENERATED_ASSETS.shopGreens;
+                  }}
                   className="w-full h-full object-cover"
                 />
               ) : (
@@ -1207,6 +1221,9 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                               src={p.imageUrl || GENERATED_ASSETS.productBasket}
                               alt={p.name}
                               referrerPolicy="no-referrer"
+                              onError={(e) => {
+                                e.currentTarget.src = GENERATED_ASSETS.productBasket;
+                              }}
                               className="w-11 h-11 rounded-lg object-cover border border-slate-200 shrink-0"
                             />
                             <div>
@@ -1330,6 +1347,9 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                         src={p.imageUrl || GENERATED_ASSETS.productBasket}
                         alt={p.name}
                         referrerPolicy="no-referrer"
+                        onError={(e) => {
+                          e.currentTarget.src = GENERATED_ASSETS.productBasket;
+                        }}
                         className="w-14 h-14 rounded-xl object-cover border border-slate-200 shrink-0"
                       />
                       <div className="min-w-0 flex-1">
@@ -1525,67 +1545,66 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
             />
           </div>
 
-          <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-1.5">
-              Shop Photo
+          <div className="space-y-3">
+            <label
+              htmlFor="vendor-shop-image-url"
+              className="block text-xs font-semibold text-slate-700"
+            >
+              Shop Photo URL (Stored directly in Firestore — no Firebase Storage needed)
             </label>
-            <div className="flex flex-wrap items-center gap-4">
-              <img
-                src={shopImageUrl}
-                alt="Shop preview"
-                referrerPolicy="no-referrer"
-                className="w-32 h-22 rounded-xl object-cover border border-slate-200"
-              />
-              <div className="space-y-2">
-                <label className="inline-flex items-center gap-1.5 px-4 min-h-[40px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  {uploadingImage ? 'Uploading...' : 'Upload Shop Image'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      setUploadingImage(true);
-                      try {
-                        const url = await uploadMarketplaceImage(
-                          file,
-                          'shops',
-                          firebaseUser.uid,
-                          (provider) =>
-                            setShopImageSource(
-                              provider === 'firebase_storage'
-                                ? 'Uploaded to Firebase Storage'
-                                : 'Saved (compressed image fallback)'
-                            )
-                        );
-                        setShopImageUrl(url);
-                      } catch (err) {
-                        setShopError(
-                          err instanceof Error ? err.message : 'Image upload failed'
-                        );
-                      } finally {
-                        setUploadingImage(false);
-                      }
-                    }}
+            <div className="flex flex-col sm:flex-row sm:items-start gap-4">
+              <div className="w-32 h-22 rounded-xl overflow-hidden border border-slate-200 bg-slate-50 shrink-0 flex items-center justify-center">
+                {!shopImagePreviewError && shopImageUrl.trim() ? (
+                  <img
+                    src={shopImageUrl}
+                    alt="Shop preview"
+                    referrerPolicy="no-referrer"
+                    onError={() => setShopImagePreviewError(true)}
+                    className="w-full h-full object-cover"
                   />
-                </label>
-                {shopImageSource && (
-                  <p className="text-[11px] text-[#0C831F] font-medium">
-                    {shopImageSource}
+                ) : (
+                  <div className="text-center px-2 text-[11px] text-slate-500 flex flex-col items-center gap-1">
+                    <ImageIcon className="w-4 h-4 text-slate-400" />
+                    <span>No preview</span>
+                  </div>
+                )}
+              </div>
+              <div className="flex-1 min-w-0 space-y-2.5">
+                <div className="relative">
+                  <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="vendor-shop-image-url"
+                    type="text"
+                    inputMode="url"
+                    maxLength={2000}
+                    value={shopImageUrl}
+                    onChange={(e) => {
+                      setShopImageUrl(e.target.value);
+                      setShopImagePreviewError(false);
+                    }}
+                    placeholder="https://example.com/my-shop-photo.jpg"
+                    className="w-full pl-9 pr-3.5 min-h-[42px] text-sm border border-slate-300 rounded-xl bg-white focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                  />
+                </div>
+                {shopImagePreviewError && (
+                  <p className="text-[11px] text-amber-700 font-medium">
+                    Preview could not load this URL. Double-check the link or pick a preset image below.
                   </p>
                 )}
-                <div className="flex gap-3">
-                  {[
-                    { label: 'Produce Preset', url: GENERATED_ASSETS.shopGreens },
-                    { label: 'Bakery Preset', url: GENERATED_ASSETS.shopBakery },
-                  ].map((preset) => (
+                <div className="flex flex-wrap gap-2">
+                  {ROYALTY_FREE_SHOP_PRESETS.map((preset) => (
                     <button
                       key={preset.label}
                       type="button"
-                      onClick={() => setShopImageUrl(preset.url)}
-                      className="text-xs font-medium text-[#0C831F] underline cursor-pointer"
+                      onClick={() => {
+                        setShopImageUrl(preset.url);
+                        setShopImagePreviewError(false);
+                      }}
+                      className={`px-2.5 py-1 text-[11px] font-medium rounded-lg border cursor-pointer transition-colors ${
+                        shopImageUrl === preset.url
+                          ? 'border-[#0C831F] bg-emerald-50 text-[#0C831F] font-semibold'
+                          : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                      }`}
                     >
                       {preset.label}
                     </button>
@@ -1925,69 +1944,73 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
               />
             </div>
 
-            <div className="flex items-center gap-4">
-              <img
-                src={pImageUrl}
-                alt="Product preview"
-                referrerPolicy="no-referrer"
-                className="w-20 h-16 rounded-xl object-cover border border-slate-200 shrink-0"
-              />
-              <div className="space-y-1.5">
-                <label className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer">
-                  <Upload className="w-3.5 h-3.5" />
-                  {uploadingImage ? 'Uploading...' : 'Upload Image'}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    className="hidden"
-                    onChange={async (e) => {
-                      const file = e.target.files?.[0];
-                      if (!file) return;
-                      setUploadingImage(true);
-                      try {
-                        const url = await uploadMarketplaceImage(
-                          file,
-                          'products',
-                          firebaseUser.uid,
-                          (provider) =>
-                            setProductImageSource(
-                              provider === 'firebase_storage'
-                                ? 'Uploaded to Firebase Storage'
-                                : 'Saved (compressed image fallback)'
-                            )
-                        );
-                        setPImageUrl(url);
-                      } catch (err) {
-                        setProductError(
-                          err instanceof Error ? err.message : 'Upload failed'
-                        );
-                      } finally {
-                        setUploadingImage(false);
-                      }
-                    }}
-                  />
-                </label>
-                {productImageSource && (
-                  <p className="text-[11px] text-[#0C831F] font-medium">
-                    {productImageSource}
-                  </p>
-                )}
-                <div className="flex gap-3 text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setPImageUrl(GENERATED_ASSETS.productBasket)}
-                    className="text-[#0C831F] font-medium underline cursor-pointer"
-                  >
-                    Produce
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setPImageUrl(GENERATED_ASSETS.productPantry)}
-                    className="text-[#0C831F] font-medium underline cursor-pointer"
-                  >
-                    Pantry
-                  </button>
+            <div className="space-y-2.5">
+              <label
+                htmlFor="vendor-product-image-url"
+                className="block text-xs font-semibold text-slate-700"
+              >
+                Product Image URL (Saved directly in Firestore)
+              </label>
+              <div className="flex items-start gap-3">
+                <div className="w-20 h-16 rounded-xl overflow-hidden border border-slate-200 bg-slate-50 shrink-0 flex items-center justify-center">
+                  {!productImagePreviewError && pImageUrl.trim() ? (
+                    <img
+                      src={pImageUrl}
+                      alt="Product preview"
+                      referrerPolicy="no-referrer"
+                      onError={() => setProductImagePreviewError(true)}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <ImageIcon className="w-5 h-5 text-slate-400" />
+                  )}
                 </div>
+                <div className="flex-1 min-w-0 space-y-1.5">
+                  <div className="relative">
+                    <Link2 className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      id="vendor-product-image-url"
+                      type="text"
+                      inputMode="url"
+                      maxLength={2000}
+                      value={pImageUrl}
+                      onChange={(e) => {
+                        setPImageUrl(e.target.value);
+                        setProductImagePreviewError(false);
+                      }}
+                      placeholder="https://example.com/product-image.jpg"
+                      className="w-full pl-9 pr-3 min-h-[42px] text-xs sm:text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                    />
+                  </div>
+                  {productImagePreviewError ? (
+                    <p className="text-[11px] text-amber-700 font-medium">
+                      Could not load preview for that URL. Verify the link or choose a preset image below.
+                    </p>
+                  ) : (
+                    <p className="text-[11px] text-slate-500">
+                      Paste any https:// image URL or pick a preset image below.
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {ROYALTY_FREE_PRODUCT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setPImageUrl(preset.url);
+                      setProductImagePreviewError(false);
+                    }}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-lg border cursor-pointer transition-colors ${
+                      pImageUrl === preset.url
+                        ? 'border-[#0C831F] bg-emerald-50 text-[#0C831F] font-semibold'
+                        : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
               </div>
             </div>
 

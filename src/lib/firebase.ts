@@ -15,14 +15,12 @@ import {
   getFirestore,
   serverTimestamp,
 } from 'firebase/firestore';
-import { getDownloadURL, getStorage, ref, uploadBytes } from 'firebase/storage';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
-export const storage = getStorage(app);
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -158,72 +156,26 @@ export function makeId(prefix: string): string {
   return `${prefix}_${ts}_${rand}`.replace(/[^a-zA-Z0-9_\-]/g, '');
 }
 
-async function compressImageToDataUrl(file: File, maxDim = 720, quality = 0.78): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    const objectUrl = URL.createObjectURL(file);
-    img.onload = () => {
-      URL.revokeObjectURL(objectUrl);
-      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-      const width = Math.max(1, Math.round(img.width * scale));
-      const height = Math.max(1, Math.round(img.height * scale));
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        reject(new Error('Could not initialize image canvas.'));
-        return;
-      }
-      ctx.drawImage(img, 0, 0, width, height);
-      let dataUrl = canvas.toDataURL('image/webp', quality);
-      if (dataUrl.length > 180000) {
-        dataUrl = canvas.toDataURL('image/jpeg', 0.65);
-      }
-      if (dataUrl.length > 190000) {
-        reject(new Error('Image is too large even after compression. Please select a smaller image.'));
-        return;
-      }
-      resolve(dataUrl);
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(objectUrl);
-      reject(new Error('Failed to decode selected image file.'));
-    };
-    img.src = objectUrl;
-  });
-}
-
-export async function uploadMarketplaceImage(
-  file: File,
-  folder: 'shops' | 'products',
-  ownerUid: string,
-  onProviderResolved?: (provider: 'firebase_storage' | 'compressed_fallback') => void
-): Promise<string> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Please choose a valid image file (PNG, JPG, or WebP).');
+export function validateImageUrl(rawUrl: string, fallbackUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return fallbackUrl;
+  if (trimmed.length > 2000) {
+    throw new Error('Image URL is too long (maximum 2000 characters).');
   }
-  if (file.size > 5 * 1024 * 1024) {
-    throw new Error('Image must be smaller than 5 MB.');
+  if (/^\/src\/assets\/images\/[a-zA-Z0-9._-]+$/.test(trimmed)) {
+    return trimmed;
   }
-
   try {
-    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 60);
-    const storageRef = ref(storage, `mohalla-mart/${folder}/${ownerUid}/${Date.now()}_${safeName}`);
-    const uploadPromise = uploadBytes(storageRef, file, {
-      contentType: file.type,
-    }).then((snap) => getDownloadURL(snap.ref));
-    const timeoutPromise = new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error('Storage upload timeout')), 5000)
-    );
-    const url = await Promise.race([uploadPromise, timeoutPromise]);
-    onProviderResolved?.('firebase_storage');
-    return url;
-  } catch {
-    // Fallback to compact compressed data URL if Storage rules/CORS are not yet enabled in Firebase Console
-    const fallbackUrl = await compressImageToDataUrl(file);
-    onProviderResolved?.('compressed_fallback');
-    return fallbackUrl;
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      throw new Error('Only https:// or http:// image URLs are supported.');
+    }
+    return parsed.toString();
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('Only https://')) {
+      throw err;
+    }
+    throw new Error('Please enter a valid image URL (starting with https:// or http://).');
   }
 }
 

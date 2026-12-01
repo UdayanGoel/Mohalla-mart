@@ -7,6 +7,31 @@ export const GENERATED_ASSETS = {
   productPantry: '/src/assets/images/product_spices_pantry_1795628253616.jpg',
 } as const;
 
+export const ROYALTY_FREE_SHOP_PRESETS = [
+  { label: 'Fresh Produce', url: '/src/assets/images/shop_fresh_greens_1795628252434.jpg' },
+  { label: 'Artisan Bakery', url: '/src/assets/images/shop_artisan_bakery_1795628252708.jpg' },
+  { label: 'Kirana Store', url: '/src/assets/images/shop_kirana_store_1795799907811.jpg' },
+  { label: 'Fruit & Veg Cart', url: '/src/assets/images/shop_fruit_veg_cart_1795799908016.jpg' },
+  { label: 'Snacks & Cafe', url: '/src/assets/images/shop_campus_snacks_1795799907796.jpg' },
+  { label: 'Chemist & Care', url: '/src/assets/images/shop_chemist_general_1795799908387.jpg' },
+  { label: 'Stationery & Print', url: '/src/assets/images/shop_stationery_xerox_1795799907197.jpg' },
+] as const;
+
+export const ROYALTY_FREE_PRODUCT_PRESETS = [
+  { label: 'Produce Basket', url: '/src/assets/images/product_organic_basket_1795628252685.jpg' },
+  { label: 'Fresh Greens', url: '/src/assets/images/prod_spinach_coriander_1795800366298.jpg' },
+  { label: 'Tomatoes', url: '/src/assets/images/prod_red_tomatoes_1795800273625.jpg' },
+  { label: 'Fruits', url: '/src/assets/images/prod_bananas_apples_1795800397719.jpg' },
+  { label: 'Atta & Rice', url: '/src/assets/images/prod_wheat_atta_rice_1795800272214.jpg' },
+  { label: 'Dal & Oil', url: '/src/assets/images/prod_toor_dal_oil_1795800272704.jpg' },
+  { label: 'Spices & Pantry', url: '/src/assets/images/product_spices_pantry_1795628253616.jpg' },
+  { label: 'Bakery & Dairy', url: '/src/assets/images/shop_artisan_bakery_1795628252708.jpg' },
+  { label: 'Tea & Biscuits', url: '/src/assets/images/prod_tea_biscuits_bhujia_1795800273536.jpg' },
+  { label: 'Snacks & Drinks', url: '/src/assets/images/prod_cola_cold_drinks_1795800399457.jpg' },
+  { label: 'Handwash & Care', url: '/src/assets/images/prod_hand_sanitizer_soap_1795800399845.jpg' },
+  { label: 'Notebooks', url: '/src/assets/images/prod_ruled_notebooks_1795800271205.jpg' },
+] as const;
+
 export const DEFAULT_CENTER = {
   lat: 28.6139,
   lng: 77.209,
