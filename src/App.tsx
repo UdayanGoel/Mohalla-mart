@@ -3,6 +3,7 @@ import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   collection,
   doc,
+  getDocFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -29,6 +30,7 @@ import {
   LayoutGrid,
   Heart,
   User as UserIcon,
+  Loader2,
 } from 'lucide-react';
 import {
   auth,
@@ -70,23 +72,13 @@ import { LocalMarketplaceSection } from './components/marketplace/LocalMarketpla
 import { CartBar } from './components/marketplace/CartBar';
 import { CartSheet } from './components/marketplace/CartSheet';
 
-function roleToHash(role: UserRole): string {
-  return `#/${role}`;
-}
-
-function roleLabel(role: UserRole): string {
-  if (role === 'delivery') return 'Delivery Partner';
-  if (role === 'vendor') return 'Vendor';
-  return 'Customer';
-}
-
-function parseHashRole(hash: string): UserRole | null {
-  const clean = hash.replace(/^#\/?/, '').split('/')[0].toLowerCase();
-  if (clean === 'customer' || clean === 'vendor' || clean === 'delivery') {
-    return clean;
-  }
-  return null;
-}
+import {
+  normalizeUserRole,
+  parseHashRole,
+  resolveDashboardAccess,
+  roleLabel,
+  roleToHash,
+} from './lib/roleAccess';
 
 export default function App() {
   return (
@@ -112,9 +104,12 @@ function AppShell() {
 
   // Role-based auth & redirection state
   const [intendedRole, setIntendedRole] = useState<UserRole | null>(null);
+  const intendedRoleRef = useRef<UserRole | null>(null);
+  const registrationPendingRef = useRef<boolean>(false);
   const [authModalRole, setAuthModalRole] = useState<UserRole>('customer');
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register'>('login');
   const [roleAccessBanner, setRoleAccessBanner] = useState<string | null>(null);
+  const [roleSwitchTarget, setRoleSwitchTarget] = useState<UserRole | null>(null);
 
   // Public marketplace catalog
   const [vendors, setVendors] = useState<VendorShop[]>([]);
@@ -167,6 +162,7 @@ function AppShell() {
       setAuthModalRole(role);
       setAuthModalMode(mode);
       if (!firebaseUser) {
+        intendedRoleRef.current = role;
         setIntendedRole(role);
       }
       setAuthModalOpen(true);
@@ -188,10 +184,15 @@ function AppShell() {
     const unsub = onAuthStateChanged(auth, (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
+      setProfile(null);
+      setProfileLoaded(false);
+      setPrivateInfo(null);
+      setCartOpen(false);
+      setAiDrawerOpen(false);
+      setPaymentOrder(null);
+      setSelectedVendorId(null);
+      setCustomerSection('discover');
       if (!user) {
-        setProfile(null);
-        setProfileLoaded(false);
-        setPrivateInfo(null);
         setCartItems([]);
         setCustomerOrders([]);
         setVendorOrders([]);
@@ -199,8 +200,6 @@ function AppShell() {
         setDeliveries([]);
         setAvailableDrivers([]);
         setNotifications([]);
-        setSelectedVendorId(null);
-        setCustomerSection('discover');
       }
     });
     return () => unsub();
@@ -318,28 +317,62 @@ function AppShell() {
   useEffect(() => {
     if (!authReady || !firebaseUser) return;
     const uid = firebaseUser.uid;
+    let active = true;
+
+    const applyResolvedUserDoc = (rawData: UserProfile | null) => {
+      if (!active) return;
+      const normalizedRole = rawData ? normalizeUserRole(rawData.role) : null;
+      if (rawData && normalizedRole) {
+        const loaded: UserProfile = { ...rawData, role: normalizedRole };
+        setProfile(loaded);
+
+        const currentIntended = intendedRoleRef.current;
+        if (currentIntended && currentIntended !== loaded.role) {
+          setRoleAccessBanner(
+            `This account is registered as a ${roleLabel(loaded.role)} in Firestore, so it opened your ${roleLabel(loaded.role)} Dashboard. Existing ${roleLabel(loaded.role)} accounts are never automatically converted to ${roleLabel(currentIntended)}.`
+          );
+          setRoleSwitchTarget(currentIntended);
+        } else if (currentIntended && currentIntended === loaded.role) {
+          setRoleAccessBanner(null);
+          setRoleSwitchTarget(null);
+        }
+        intendedRoleRef.current = null;
+        setIntendedRole(null);
+
+        if (loaded.role !== 'customer') {
+          setCartOpen(false);
+          setAiDrawerOpen(false);
+          setPaymentOrder(null);
+          setSelectedVendorId(null);
+        }
+
+        if (!registrationPendingRef.current) {
+          setAuthModalOpen(false);
+        }
+      } else {
+        setProfile(null);
+        setAuthModalMode('register');
+        setAuthModalOpen(true);
+      }
+      setProfileLoaded(true);
+    };
+
+    // Retrieve fresh user role from Firestore server on login/auth before falling back to live listener
+    void getDocFromServer(doc(db, 'users', uid))
+      .then((serverSnap) => {
+        if (!active) return;
+        if (serverSnap.exists()) {
+          applyResolvedUserDoc(serverSnap.data() as UserProfile);
+        }
+      })
+      .catch(() => {
+        // Offline or transient network error — live onSnapshot below handles cache/retry
+      });
 
     const unsubUser = onSnapshot(
       doc(db, 'users', uid),
       (snap) => {
-        if (snap.exists()) {
-          const loaded = snap.data() as UserProfile;
-          setProfile(loaded);
-          if (intendedRole && intendedRole !== loaded.role) {
-            setRoleAccessBanner(
-              `This account is registered as a ${roleLabel(loaded.role)}. Redirected to your ${roleLabel(loaded.role)} Dashboard.`
-            );
-          } else if (intendedRole && intendedRole === loaded.role) {
-            setRoleAccessBanner(null);
-          }
-          setIntendedRole(null);
-          setAuthModalOpen(false);
-        } else {
-          setProfile(null);
-          setAuthModalMode('register');
-          setAuthModalOpen(true);
-        }
-        setProfileLoaded(true);
+        applyResolvedUserDoc(snap.exists() ? (snap.data() as UserProfile) : null);
       },
       (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
     );
@@ -375,43 +408,47 @@ function AppShell() {
     );
 
     return () => {
+      active = false;
       unsubUser();
       unsubPrivate();
       unsubNotifs();
     };
-  }, [authReady, firebaseUser, intendedRole]);
+  }, [authReady, firebaseUser]);
 
   // Strict Role-Based Dashboard Redirection & Hash Guard
   useEffect(() => {
     const enforceRoute = () => {
       const requestedRole = parseHashRole(window.location.hash);
+      const resolution = resolveDashboardAccess({
+        authReady,
+        hasFirebaseUser: Boolean(firebaseUser),
+        profileLoaded,
+        registeredRole: profile ? normalizeUserRole(profile.role) : null,
+        intendedRole: null,
+        requestedHashRole: requestedRole,
+      });
 
-      if (!authReady) return;
+      if (resolution.view === 'loading') return;
 
-      if (!firebaseUser) {
-        if (requestedRole === 'vendor' || requestedRole === 'delivery') {
-          openRoleAuth(requestedRole, 'login');
-          window.history.replaceState(null, '', '#/discover');
-        }
-        return;
+      if (resolution.promptAuthRole) {
+        openRoleAuth(resolution.promptAuthRole, 'login');
       }
 
-      if (profileLoaded && !profile) {
-        // Signed in via Firebase Auth but registration in Firestore is pending
+      if (resolution.view === 'register') {
         setAuthModalOpen(true);
         return;
       }
 
-      if (profile) {
-        const targetHash = roleToHash(profile.role);
-        if (requestedRole && requestedRole !== profile.role) {
-          setRoleAccessBanner(
-            `Access restricted: Signed in as ${roleLabel(profile.role)}. You can only access the ${roleLabel(profile.role)} Dashboard.`
-          );
-          window.history.replaceState(null, '', targetHash);
-        } else if (window.location.hash !== targetHash) {
-          window.history.replaceState(null, '', targetHash);
-        }
+      if (resolution.bannerMessage) {
+        setRoleAccessBanner(resolution.bannerMessage);
+        setRoleSwitchTarget(resolution.switchTargetRole);
+      }
+
+      if (
+        resolution.redirectHash &&
+        window.location.hash !== resolution.redirectHash
+      ) {
+        window.history.replaceState(null, '', resolution.redirectHash);
       }
     };
 
@@ -608,10 +645,24 @@ function AppShell() {
 
   const handleLogout = async () => {
     setRoleAccessBanner(null);
+    setRoleSwitchTarget(null);
+    intendedRoleRef.current = null;
     setIntendedRole(null);
     setMobileMenuOpen(false);
+    setCartOpen(false);
+    setAiDrawerOpen(false);
+    setPaymentOrder(null);
     await logoutUser();
     window.history.replaceState(null, '', '#/discover');
+  };
+
+  const handleSwitchAccountToRole = async (targetRole: UserRole) => {
+    await handleLogout();
+    intendedRoleRef.current = targetRole;
+    setIntendedRole(targetRole);
+    setAuthModalRole(targetRole);
+    setAuthModalMode('login');
+    setAuthModalOpen(true);
   };
 
   const combinedCartCount =
@@ -620,7 +671,11 @@ function AppShell() {
     cartCount > 0 ? cartSubtotal : localCartSubtotal;
 
   const handleOpenUnifiedCart = () => {
-    if (localCartCount > 0 || (products.length === 0 && cartCount === 0)) {
+    if (
+      customerSection === 'local_market' ||
+      (products.length === 0 && cartCount === 0) ||
+      (localCartCount > 0 && cartCount === 0)
+    ) {
       openLocalCart();
       return;
     }
@@ -1138,26 +1193,50 @@ function AppShell() {
 
       {/* Role-Based Redirection / Access Notice Banner */}
       {roleAccessBanner && (
-        <div className="bg-[var(--secondary)] border-b border-[var(--border)] px-4 py-2.5">
-          <div className="page-width flex items-center justify-between gap-3 text-xs text-[var(--forest)]">
-            <div className="flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 text-[var(--primary)] shrink-0" />
-              <span>{roleAccessBanner}</span>
+        <div className="bg-amber-50 border-b border-amber-200 px-4 py-3">
+          <div className="page-width flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950">
+            <div className="flex items-start sm:items-center gap-2 min-w-0 flex-1">
+              <ShieldAlert className="w-4 h-4 text-amber-700 shrink-0 mt-0.5 sm:mt-0" />
+              <span className="leading-relaxed">{roleAccessBanner}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setRoleAccessBanner(null)}
-              className="text-[var(--primary)] hover:underline font-semibold shrink-0 cursor-pointer"
-            >
-              Dismiss
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              {firebaseUser && roleSwitchTarget && roleSwitchTarget !== profile?.role && (
+                <button
+                  type="button"
+                  onClick={() => void handleSwitchAccountToRole(roleSwitchTarget)}
+                  className="px-3 py-1.5 rounded-[7px] bg-[var(--primary)] hover:bg-[var(--forest)] text-white font-semibold transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  Use {roleLabel(roleSwitchTarget)} Account
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setRoleAccessBanner(null);
+                  setRoleSwitchTarget(null);
+                }}
+                className="text-amber-900 hover:underline font-semibold shrink-0 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         </div>
       )}
 
       {/* Main Strictly Role-Routed Viewport */}
       <main className="flex-1">
-        {firebaseUser && profileLoaded && !profile ? (
+        {firebaseUser && !profileLoaded ? (
+          <div className="max-w-xl mx-auto px-4 py-20 text-center space-y-3">
+            <Loader2 className="w-8 h-8 text-[var(--primary)] animate-spin mx-auto" />
+            <h1 className="font-display text-lg font-bold text-[var(--forest)]">
+              Verifying your registered account role…
+            </h1>
+            <p className="text-xs text-[var(--muted-foreground)]">
+              Retrieving your profile from Firestore and opening your dedicated dashboard.
+            </p>
+          </div>
+        ) : firebaseUser && profileLoaded && !profile ? (
           <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-4">
             <h1 className="font-display text-2xl font-bold text-[var(--forest)]">
               Complete Your Role Registration
@@ -1419,11 +1498,19 @@ function AppShell() {
         initialRole={authModalRole}
         initialMode={authModalMode}
         onSelectIntendedRole={(r) => {
-          setIntendedRole(r);
+          if (!firebaseUser) {
+            intendedRoleRef.current = r;
+            setIntendedRole(r);
+          }
           setAuthModalRole(r);
         }}
+        onRegistrationPending={(pending) => {
+          registrationPendingRef.current = pending;
+        }}
+        onLogout={handleLogout}
         onSaved={(savedRole) => {
           setRoleAccessBanner(null);
+          setRoleSwitchTarget(null);
           window.history.replaceState(null, '', roleToHash(savedRole));
         }}
       />

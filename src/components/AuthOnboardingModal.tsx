@@ -58,6 +58,8 @@ interface AuthOnboardingModalProps {
   initialRole?: UserRole;
   initialMode?: 'login' | 'register';
   onSelectIntendedRole?: (role: UserRole) => void;
+  onRegistrationPending?: (pending: boolean) => void;
+  onLogout?: () => Promise<void> | void;
   onSaved: (role: UserRole) => void;
 }
 
@@ -198,6 +200,8 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
   initialRole = 'customer',
   initialMode = 'login',
   onSelectIntendedRole,
+  onRegistrationPending,
+  onLogout,
   onSaved,
 }) => {
   const [authMode, setAuthMode] = useState<'login' | 'register'>(initialMode);
@@ -417,8 +421,11 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
     if (!firebaseUser) return;
 
     const cleanName = displayName.trim().slice(0, FIELD_LIMITS.DISPLAY_NAME_MAX);
+    const trimmedNeighborhood = neighborhood.trim();
     const cleanNeighborhood = (
-      neighborhood.trim() || DEFAULT_CENTER.neighborhood
+      trimmedNeighborhood.length >= 2
+        ? trimmedNeighborhood
+        : DEFAULT_CENTER.neighborhood
     ).slice(0, FIELD_LIMITS.NEIGHBORHOOD_MAX);
     const cleanAddress = (
       address.trim() || 'Block B, Central Market Road'
@@ -448,6 +455,9 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
 
     setLoading(true);
     setError(null);
+    if (!profile) {
+      onRegistrationPending?.(true);
+    }
 
     try {
       if (profile) {
@@ -552,7 +562,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
           category: shopCategory,
           description:
             'Local neighbourhood storefront on Mohalla Mart offering fresh everyday essentials.',
-          address: cleanAddress.slice(0, FIELD_LIMITS.ADDRESS_MAX),
+          address: cleanAddress.slice(0, 250),
           neighborhood: cleanNeighborhood.slice(0, FIELD_LIMITS.NEIGHBORHOOD_MAX),
           lat,
           lng,
@@ -571,6 +581,7 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Could not save profile.');
     } finally {
+      onRegistrationPending?.(false);
       setLoading(false);
     }
   };
@@ -725,7 +736,9 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                       : `Sign in to ${activeRoleOption.title} Dashboard`}
                   </h3>
                   <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">
-                    {activeRoleOption.registerHint} Each account stays locked to its registered role.
+                    {authMode === 'register'
+                      ? `${activeRoleOption.registerHint} Each account stays locked to its registered role.`
+                      : `Sign in to retrieve your registered role from Firestore and open your matching dashboard. New accounts will complete ${activeRoleOption.title} setup.`}
                   </p>
                 </div>
 
@@ -913,34 +926,55 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
             <form onSubmit={handleSaveProfile} className="space-y-5">
               {/* Role Selection (New user) OR Locked Role Display (Existing user) */}
               {profile ? (
-                <div className="p-4 rounded-[10px] border border-[var(--border)] bg-[var(--secondary)] flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-9 h-9 rounded-[8px] bg-[var(--primary)] text-white flex items-center justify-center shrink-0">
-                      <Lock className="w-4 h-4" />
-                    </div>
-                    <div>
-                      <div className="text-xs text-[var(--primary)] font-semibold">
-                        Registered Account Role (Locked)
-                      </div>
-                      <div className="text-sm font-bold text-[var(--forest)] capitalize">
+                <div className="space-y-3">
+                  {initialRole && initialRole !== profile.role && (
+                    <div className="p-3.5 rounded-[10px] border border-amber-200 bg-amber-50 text-xs text-amber-900 leading-relaxed">
+                      You are currently signed in as a{' '}
+                      <strong className="capitalize">
                         {profile.role === 'delivery'
                           ? 'Delivery Partner'
-                          : profile.role}{' '}
-                        Dashboard Access Only
+                          : profile.role}
+                      </strong>
+                      . Existing accounts keep their registered role and are never automatically changed to{' '}
+                      <strong>
+                        {ROLE_OPTIONS.find((o) => o.role === initialRole)?.title || initialRole}
+                      </strong>
+                      . Sign out first to sign in or register with a separate{' '}
+                      <strong>
+                        {ROLE_OPTIONS.find((o) => o.role === initialRole)?.title || initialRole}
+                      </strong>{' '}
+                      account.
+                    </div>
+                  )}
+                  <div className="p-4 rounded-[10px] border border-[var(--border)] bg-[var(--secondary)] flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-[8px] bg-[var(--primary)] text-white flex items-center justify-center shrink-0">
+                        <Lock className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <div className="text-xs text-[var(--primary)] font-semibold">
+                          Registered Account Role (Locked)
+                        </div>
+                        <div className="text-sm font-bold text-[var(--forest)] capitalize">
+                          {profile.role === 'delivery'
+                            ? 'Delivery Partner'
+                            : profile.role}{' '}
+                          Dashboard Access Only
+                        </div>
                       </div>
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void (onLogout ? onLogout() : logoutUser());
+                        onClose();
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold text-[var(--forest)] bg-white border border-[var(--border)] hover:border-[var(--primary)] rounded-[8px] cursor-pointer"
+                    >
+                      <LogOut className="w-3.5 h-3.5" />
+                      Sign Out to Switch
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void logoutUser();
-                      onClose();
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold text-[var(--forest)] bg-white border border-[var(--border)] hover:border-[var(--primary)] rounded-[8px] cursor-pointer"
-                  >
-                    <LogOut className="w-3.5 h-3.5" />
-                    Sign Out to Switch
-                  </button>
                 </div>
               ) : (
                 <div>
@@ -1144,7 +1178,10 @@ export const AuthOnboardingModal: React.FC<AuthOnboardingModalProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => void logoutUser()}
+                    onClick={() => {
+                      void (onLogout ? onLogout() : logoutUser());
+                      onClose();
+                    }}
                     className="px-4 min-h-[44px] text-sm font-semibold text-[var(--muted-foreground)] hover:text-red-700 rounded-[8px] transition-colors cursor-pointer"
                   >
                     Cancel &amp; Sign Out

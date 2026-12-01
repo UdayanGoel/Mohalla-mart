@@ -231,7 +231,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
   const [sortBy, setSortBy] = useState<
     'featured' | 'price_asc' | 'price_desc' | 'stock_desc'
   >('featured');
-  const [maxDistanceKm, setMaxDistanceKm] = useState<number>(25);
+  const [maxDistanceKm, setMaxDistanceKm] = useState<number>(50);
   const [viewMode, setViewMode] = useState<'grid' | 'map'>('grid');
 
   // Natural language AI search state
@@ -1157,6 +1157,12 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
       }
       await batch.commit();
     } catch (err) {
+      if (
+        err instanceof Error &&
+        err.message.includes('Missing or insufficient permissions')
+      ) {
+        handleFirestoreError(err, OperationType.UPDATE, `orders/${order.id}`);
+      }
       console.error('Cancel order failed:', err);
       setOrderActionError(
         err instanceof Error ? err.message : 'Unable to cancel this order.'
@@ -1206,6 +1212,12 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
       setReviewComment('');
       setReviewRating(5);
     } catch (err) {
+      if (
+        err instanceof Error &&
+        err.message.includes('Missing or insufficient permissions')
+      ) {
+        handleFirestoreError(err, OperationType.CREATE, 'reviews');
+      }
       console.error('Submit review failed:', err);
       setReviewError(
         err instanceof Error ? err.message : 'Could not submit your review.'
@@ -3038,7 +3050,7 @@ const ProductCard: React.FC<ProductCardProps> = ({
             </span>
             <button
               type="button"
-              disabled={outOfStock || qtyInCart >= product.stock}
+              disabled={outOfStock || qtyInCart >= Math.min(50, product.stock)}
               onClick={() => onStep(1)}
               className="w-[28px] h-full flex items-center justify-center hover:bg-[var(--primary)] hover:text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               aria-label="Add one"

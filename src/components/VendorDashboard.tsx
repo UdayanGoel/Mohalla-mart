@@ -20,6 +20,7 @@ import {
   CheckCircle2,
   Clock,
   MapPin,
+  ShieldAlert,
 } from 'lucide-react';
 import {
   deleteDoc,
@@ -715,6 +716,21 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
       setBusyOrderId(null);
     }
   };
+
+  // Defense-in-depth authorization guard
+  if (profile.role !== 'vendor') {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-16 text-center space-y-3">
+        <ShieldAlert className="w-8 h-8 text-red-600 mx-auto" />
+        <h1 className="font-display text-xl font-bold text-slate-900">
+          Authorized Vendors Only
+        </h1>
+        <p className="text-sm text-slate-600">
+          Your account is registered as a {profile.role}. Only authorized vendor accounts can access the Vendor Dashboard.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
