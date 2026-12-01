@@ -875,6 +875,11 @@ Select up to 4 relevant or complementary in-stock product IDs from the catalog a
     }
   });
 
+  // Return JSON 404 for unknown API endpoints instead of falling through to SPA HTML
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   // --- Vite Dev Middleware / Production Static Assets ---
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

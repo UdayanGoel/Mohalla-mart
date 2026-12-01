@@ -19,6 +19,7 @@ import {
   haversineKm,
   LOCATION_AREA_SUGGESTIONS,
 } from '../lib/geo';
+import { safeParseJsonResponse } from '../lib/http';
 
 const ATTRIBUTION_IDS = ['gmp_mcp_codeassist_v1_aistudio'];
 
@@ -37,10 +38,12 @@ export const MapsProvider: React.FC<{
     }
     let cancelled = false;
     fetch('/api/maps/config')
-      .then((res) => (res.ok ? res.json() : { apiKey: '' }))
-      .then((data: { apiKey?: string }) => {
+      .then(async (res) => {
+        const parsed = await safeParseJsonResponse<{ apiKey?: string }>(res);
         if (!cancelled) {
-          setApiKey(data.apiKey || '');
+          setApiKey(
+            parsed.ok && parsed.isJson ? parsed.data?.apiKey || '' : ''
+          );
           setResolved(true);
         }
       })
@@ -333,13 +336,13 @@ export const LocationPicker: React.FC<{
         const res = await fetch(
           `/api/maps/geocode?address=${encodeURIComponent(trimmed)}`
         );
-        const data = (await res.json()) as {
+        const parsed = await safeParseJsonResponse<{
           formattedAddress?: string;
           neighborhood?: string;
           lat?: number;
           lng?: number;
           error?: string | { status?: string };
-        };
+        }>(res);
         if (res.status === 429) {
           window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
           setGeoError(
@@ -347,11 +350,18 @@ export const LocationPicker: React.FC<{
           );
           return;
         }
-        if (!res.ok || typeof data.lat !== 'number' || typeof data.lng !== 'number') {
+        const data = parsed.data;
+        if (
+          !parsed.ok ||
+          !parsed.isJson ||
+          typeof data?.lat !== 'number' ||
+          typeof data?.lng !== 'number'
+        ) {
           setGeoError(
-            typeof data.error === 'string'
-              ? data.error
-              : 'Could not resolve that address. Try adding a city or locality name.'
+            parsed.errorMessage ||
+              (typeof data?.error === 'string'
+                ? data.error
+                : 'Could not resolve that address. Try adding a city or locality name.')
           );
           return;
         }
@@ -395,11 +405,12 @@ export const LocationPicker: React.FC<{
         const nextLng = Number(pos.coords.longitude.toFixed(6));
         try {
           const res = await fetch(`/api/maps/geocode?latlng=${nextLat},${nextLng}`);
-          const data = (await res.json()) as {
+          const parsed = await safeParseJsonResponse<{
             formattedAddress?: string;
             neighborhood?: string;
-          };
-          if (res.ok && data.formattedAddress) {
+          }>(res);
+          const data = parsed.data;
+          if (parsed.ok && parsed.isJson && data?.formattedAddress) {
             const nextArea =
               data.neighborhood?.trim() ||
               deriveNeighborhoodFromAddress(data.formattedAddress, 'Current Neighbourhood');

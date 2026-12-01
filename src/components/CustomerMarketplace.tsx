@@ -55,6 +55,7 @@ import {
   GENERATED_ASSETS,
   haversineKm,
 } from '../lib/geo';
+import { safeParseJsonResponse } from '../lib/http';
 import { seedInitialMarketplaceIfEmpty } from '../lib/seedMarketplace';
 import {
   FIELD_LIMITS,
@@ -363,13 +364,14 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
               draftLocation.address.trim()
             )}`
           );
-          if (res.ok) {
-            const data = (await res.json()) as {
-              formattedAddress?: string;
-              neighborhood?: string;
-              lat?: number;
-              lng?: number;
-            };
+          const parsed = await safeParseJsonResponse<{
+            formattedAddress?: string;
+            neighborhood?: string;
+            lat?: number;
+            lng?: number;
+          }>(res);
+          if (parsed.ok && parsed.isJson && parsed.data) {
+            const data = parsed.data;
             if (typeof data.lat === 'number' && typeof data.lng === 'number') {
               const userEditedArea =
                 draftLocation.neighborhood.trim() &&
@@ -975,18 +977,28 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ query: q, products }),
       });
-      const data = (await res.json()) as {
+      const parsed = await safeParseJsonResponse<{
         matchedProductIds?: string[];
         summary?: string;
         error?: string;
-      };
-      if (res.ok && Array.isArray(data.matchedProductIds)) {
-        setAiSearchIds(data.matchedProductIds);
-        setAiSearchSummary(data.summary || `AI matched results for "${q}"`);
+      }>(res);
+      if (
+        parsed.ok &&
+        parsed.isJson &&
+        Array.isArray(parsed.data?.matchedProductIds)
+      ) {
+        setAiSearchIds(parsed.data.matchedProductIds);
+        setAiSearchSummary(
+          parsed.data.summary || `AI matched results for "${q}"`
+        );
       } else {
         setAiSearchIds(null);
         setAiSearchSummary(null);
-        setAiSearchError(data.error || 'AI search could not complete.');
+        setAiSearchError(
+          parsed.errorMessage ||
+            parsed.data?.error ||
+            'AI search could not complete.'
+        );
       }
     } catch {
       setAiSearchIds(null);
@@ -1014,18 +1026,28 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
         body: JSON.stringify({ query: q, products }),
       })
         .then(async (res) => {
-          const data = (await res.json()) as {
+          const parsed = await safeParseJsonResponse<{
             matchedProductIds?: string[];
             summary?: string;
             error?: string;
-          };
-          if (res.ok && Array.isArray(data.matchedProductIds)) {
-            setAiSearchIds(data.matchedProductIds);
-            setAiSearchSummary(data.summary || `AI matched results for "${q}"`);
+          }>(res);
+          if (
+            parsed.ok &&
+            parsed.isJson &&
+            Array.isArray(parsed.data?.matchedProductIds)
+          ) {
+            setAiSearchIds(parsed.data.matchedProductIds);
+            setAiSearchSummary(
+              parsed.data.summary || `AI matched results for "${q}"`
+            );
           } else {
             setAiSearchIds(null);
             setAiSearchSummary(null);
-            setAiSearchError(data.error || 'AI search could not complete.');
+            setAiSearchError(
+              parsed.errorMessage ||
+                parsed.data?.error ||
+                'AI search could not complete.'
+            );
           }
         })
         .catch(() => {
@@ -1057,19 +1079,23 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
           products,
         }),
       });
-      const data = (await res.json()) as {
+      const parsed = await safeParseJsonResponse<{
         productIds?: string[];
         reason?: string;
         error?: string;
-      };
-      if (!res.ok) {
-        setRecsError(data.error || 'Unable to fetch AI recommendations.');
+      }>(res);
+      if (!parsed.ok || !parsed.isJson) {
+        setRecsError(
+          parsed.errorMessage ||
+            parsed.data?.error ||
+            'Unable to fetch AI recommendations.'
+        );
         return;
       }
-      if (Array.isArray(data.productIds)) {
+      if (Array.isArray(parsed.data?.productIds)) {
         setAiRecs({
-          ids: data.productIds,
-          reason: data.reason || 'Picked from nearby shops.',
+          ids: parsed.data.productIds,
+          reason: parsed.data.reason || 'Picked from nearby shops.',
         });
       }
     } catch {

@@ -48,6 +48,7 @@ import {
   ROYALTY_FREE_SHOP_PRESETS,
 } from '../lib/geo';
 import { seedVendorCatalog } from '../lib/seedMarketplace';
+import { safeParseJsonResponse } from '../lib/http';
 import {
   FIELD_LIMITS,
   MARKET_CATEGORIES,
@@ -472,12 +473,19 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
           shopName: myVendor?.shopName,
         }),
       });
-      const data = (await res.json()) as { description?: string; error?: string };
-      if (!res.ok || !data.description) {
-        setProductError(data.error || 'Could not generate description.');
+      const parsed = await safeParseJsonResponse<{
+        description?: string;
+        error?: string;
+      }>(res);
+      if (!parsed.ok || !parsed.isJson || !parsed.data?.description) {
+        setProductError(
+          parsed.errorMessage ||
+            parsed.data?.error ||
+            'Could not generate description.'
+        );
         return;
       }
-      setPDesc(data.description);
+      setPDesc(parsed.data.description);
     } catch {
       setProductError('Failed to connect to Gemini AI service.');
     } finally {

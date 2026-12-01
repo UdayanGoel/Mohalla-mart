@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Bot, Send, X, Plus, Store, Loader2, RotateCcw } from 'lucide-react';
 import type { CartItem, Product, VendorShop } from '../types/marketplace';
 import { formatINR } from '../lib/geo';
+import { safeParseJsonResponse } from '../lib/http';
 
 interface ChatMessage {
   role: 'user' | 'assistant';
@@ -92,21 +93,26 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
           neighborhood,
         }),
       });
-      const data = (await res.json()) as {
+      const parsed = await safeParseJsonResponse<{
         reply?: string;
         recommendedProductIds?: string[];
         error?: string;
-      };
-      if (!res.ok) {
-        setError(data.error || 'AI Assistant could not respond.');
+      }>(res);
+      if (!parsed.ok || !parsed.isJson || !parsed.data) {
+        setError(
+          parsed.errorMessage ||
+            parsed.data?.error ||
+            'AI Assistant could not respond.'
+        );
         return;
       }
       setMessages([
         ...nextMessages,
         {
           role: 'assistant',
-          content: data.reply || 'Here is what I found in nearby shops.',
-          recommendedProductIds: data.recommendedProductIds || [],
+          content:
+            parsed.data.reply || 'Here is what I found in nearby shops.',
+          recommendedProductIds: parsed.data.recommendedProductIds || [],
         },
       ]);
     } catch {
