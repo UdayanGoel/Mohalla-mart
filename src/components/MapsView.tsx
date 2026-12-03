@@ -148,17 +148,17 @@ export const ShopLocatorMap: React.FC<{
     !isLoaded
   ) {
     return (
-      <div className="h-[360px] sm:h-[420px] rounded-2xl border border-slate-200 bg-[#F7F9F8] flex flex-col items-center justify-center p-5 sm:p-6 text-center">
-        <MapPin className="w-8 h-8 text-[#0C831F] mb-3" />
+      <div className="min-h-[260px] sm:h-[420px] rounded-2xl border border-slate-200 bg-[#F7F9F8] flex flex-col items-center justify-center p-4 sm:p-6 text-center">
+        <MapPin className="w-8 h-8 text-[#0C831F] mb-2.5" />
         <h3 className="text-base font-bold text-slate-900">
           {status === APILoadingStatus.FAILED || status === APILoadingStatus.AUTH_FAILURE
             ? 'Interactive Map Unavailable'
             : 'Loading Neighbourhood Map...'}
         </h3>
-        <p className="text-sm text-slate-600 max-w-md mt-1">
+        <p className="text-xs sm:text-sm text-slate-600 max-w-md mt-1">
           Showing {vendors.length} local shops sorted by distance from your neighbourhood coordinates.
         </p>
-        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 w-full max-w-xl text-left">
+        <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5 sm:gap-3 w-full max-w-xl text-left">
           {vendors.slice(0, 4).map((v) => {
             const dist = userCoords
               ? haversineKm(userCoords.lat, userCoords.lng, v.lat, v.lng)
@@ -168,7 +168,7 @@ export const ShopLocatorMap: React.FC<{
                 key={v.id}
                 type="button"
                 onClick={() => onSelectVendor(v)}
-                className="p-3 bg-white border border-slate-200 rounded-xl hover:border-[#0C831F] transition-colors text-left cursor-pointer"
+                className="p-3 min-h-[56px] bg-white border border-slate-200 rounded-xl hover:border-[#0C831F] transition-colors text-left cursor-pointer"
               >
                 <div className="font-semibold text-sm text-slate-900 truncate">{v.shopName}</div>
                 <div className="text-xs text-slate-500 mt-0.5 truncate">
@@ -183,7 +183,7 @@ export const ShopLocatorMap: React.FC<{
   }
 
   return (
-    <div className="h-[360px] sm:h-[420px] w-full rounded-2xl overflow-hidden border border-slate-200 shadow-2xs">
+    <div className="h-[260px] sm:h-[420px] w-full rounded-2xl overflow-hidden border border-slate-200 shadow-2xs">
       <GoogleMap
         mapId="DEMO_MAP_ID"
         defaultCenter={center}
@@ -249,7 +249,7 @@ export const DeliveryRouteMap: React.FC<{
   ) {
     const km = haversineKm(pCoords.lat, pCoords.lng, dCoords.lat, dCoords.lng);
     return (
-      <div className="h-[220px] rounded-xl border border-slate-200 bg-[#F7F9F8] p-4 flex flex-col justify-between">
+      <div className="min-h-[180px] sm:h-[220px] rounded-xl border border-slate-200 bg-[#F7F9F8] p-4 flex flex-col justify-between gap-3">
         <div className="flex items-center gap-2 text-sm font-bold text-slate-900">
           <Navigation className="w-4 h-4 text-[#0C831F]" />
           <span>Route Overview · {formatDistanceKm(km)}</span>
@@ -269,7 +269,7 @@ export const DeliveryRouteMap: React.FC<{
   }
 
   return (
-    <div className="h-[240px] w-full rounded-xl overflow-hidden border border-slate-200">
+    <div className="h-[200px] sm:h-[240px] w-full rounded-xl overflow-hidden border border-slate-200">
       <GoogleMap
         mapId="DEMO_MAP_ID"
         defaultCenter={midCenter}
@@ -466,7 +466,7 @@ export const LocationPicker: React.FC<{
   return (
     <div className="space-y-3">
       <div className="flex flex-col sm:flex-row gap-2">
-        <div className="relative flex-1">
+        <div className="relative flex-1 min-w-0">
           <input
             type="text"
             value={searchText}
@@ -491,27 +491,29 @@ export const LocationPicker: React.FC<{
               }
             }}
             placeholder="Search street, area, or city (e.g. Indiranagar, Bengaluru)"
-            className="w-full px-3.5 min-h-[42px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F] focus:border-[#0C831F]"
+            className="w-full px-3.5 min-h-[44px] text-base sm:text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F] focus:border-[#0C831F]"
           />
         </div>
-        <button
-          type="button"
-          onClick={() => void geocodeAddress()}
-          disabled={isLocating || !searchText.trim()}
-          className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[42px] text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-        >
-          <Search className="w-3.5 h-3.5" />
-          {isLocating ? 'Locating...' : 'Find on Map'}
-        </button>
-        <button
-          type="button"
-          onClick={useCurrentGps}
-          disabled={isLocating}
-          className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[42px] text-xs font-semibold text-[#0C831F] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-        >
-          <Crosshair className="w-3.5 h-3.5" />
-          Use GPS
-        </button>
+        <div className="grid grid-cols-2 sm:flex gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => void geocodeAddress()}
+            disabled={isLocating || !searchText.trim()}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <Search className="w-3.5 h-3.5" />
+            {isLocating ? 'Locating...' : 'Find on Map'}
+          </button>
+          <button
+            type="button"
+            onClick={useCurrentGps}
+            disabled={isLocating}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] text-xs font-semibold text-[#0C831F] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-xl transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            Use GPS
+          </button>
+        </div>
       </div>
 
       <div>
@@ -532,7 +534,7 @@ export const LocationPicker: React.FC<{
             });
           }}
           placeholder="e.g. Indiranagar, Bandra West, Connaught Place"
-          className="w-full px-3.5 min-h-[40px] text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+          className="w-full px-3.5 min-h-[42px] text-base sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
         />
       </div>
 
@@ -551,7 +553,7 @@ export const LocationPicker: React.FC<{
                 setSearchText(preset);
                 void geocodeQuery(preset);
               }}
-              className="px-2.5 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-emerald-50 hover:text-[#0C831F] border border-slate-200/80 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
+              className="px-2.5 min-h-[34px] text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-emerald-50 hover:text-[#0C831F] border border-slate-200/80 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
             >
               {preset}
             </button>
@@ -571,7 +573,7 @@ export const LocationPicker: React.FC<{
       )}
 
       {mapsReady && (
-        <div className="h-[190px] w-full rounded-xl overflow-hidden border border-slate-200">
+        <div className="h-[175px] sm:h-[190px] w-full rounded-xl overflow-hidden border border-slate-200">
           <GoogleMap
             mapId="DEMO_MAP_ID"
             center={{ lat, lng }}

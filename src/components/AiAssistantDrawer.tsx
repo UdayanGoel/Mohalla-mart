@@ -125,8 +125,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/40 backdrop-blur-xs flex justify-end">
       <div className="w-full sm:max-w-md bg-white h-full border-l border-slate-200 flex flex-col shadow-2xl">
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between bg-white">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between bg-white shrink-0">
+          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-[#0C831F] text-white flex items-center justify-center shrink-0">
               <Bot className="w-4.5 h-4.5" />
             </div>
@@ -144,7 +144,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
               <button
                 type="button"
                 onClick={resetChat}
-                className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl cursor-pointer"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl cursor-pointer"
                 title="Start new chat"
                 aria-label="Start new chat"
               >
@@ -154,7 +154,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="p-2 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl cursor-pointer"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl cursor-pointer"
               aria-label="Close assistant"
             >
               <X className="w-5 h-5" />
@@ -185,7 +185,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                   {msg.content}
                 </div>
                 {matchedProducts.length > 0 && (
-                  <div className="mt-2.5 w-[92%] space-y-2">
+                  <div className="mt-2.5 w-full sm:w-[92%] space-y-2">
                     {matchedProducts.map((product) => {
                       const inBagQty = cartQtyMap[product.id] || 0;
                       const outOfStock =
@@ -193,7 +193,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                       return (
                         <div
                           key={product.id}
-                          className="p-2.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-2.5 shadow-2xs"
+                          className="p-2.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-2 shadow-2xs"
                         >
                           <div className="flex items-center gap-2.5 min-w-0">
                             {product.imageUrl && (
@@ -224,17 +224,17 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
                             <button
                               type="button"
                               onClick={() => onSelectVendor(product.vendorId)}
-                              className="w-8 h-8 flex items-center justify-center text-slate-600 hover:text-slate-900 border border-slate-200 rounded-lg cursor-pointer"
+                              className="w-10 h-10 flex items-center justify-center text-slate-600 hover:text-slate-900 border border-slate-200 rounded-lg cursor-pointer"
                               title="Visit shop"
                               aria-label={`Visit ${product.vendorName}`}
                             >
-                              <Store className="w-3.5 h-3.5" />
+                              <Store className="w-4 h-4" />
                             </button>
                             <button
                               type="button"
                               disabled={outOfStock || inBagQty >= product.stock}
                               onClick={() => onAddToCart(product)}
-                              className="inline-flex items-center gap-1 px-3 min-h-[34px] text-xs font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-40"
+                              className="inline-flex items-center gap-1 px-3 min-h-[40px] text-xs font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-lg cursor-pointer disabled:opacity-40"
                             >
                               <Plus className="w-3.5 h-3.5" />
                               {inBagQty > 0 ? `In Bag (${inBagQty})` : 'ADD'}
@@ -291,7 +291,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder="Ask about items, recipes, delivery, or shops..."
-              className="flex-1 px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+              className="flex-1 px-3.5 min-h-[44px] text-base sm:text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
             />
             <button
               type="submit"

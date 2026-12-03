@@ -58,9 +58,42 @@ export interface VendorShop {
   lng: number;
   imageUrl?: string;
   isOpen: boolean;
+  isActive?: boolean;
   deliveryRadiusKm?: number;
+  deliveryFee?: number;
+  estimatedDeliveryMins?: number;
   ratingAvg?: number;
   reviewCount?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface CatalogueItem {
+  id: string;
+  slug: string;
+  name: string;
+  category: string;
+  subcategory: string;
+  brand?: string;
+  unit: string;
+  description: string;
+  imageUrl: string;
+  keywords?: string[];
+  isActive: boolean;
+  createdBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface VendorProduct {
+  id: string;
+  catalogueId: string;
+  vendorId: string;
+  vendorOwnerId: string;
+  vendorName: string;
+  price: number;
+  stock: number;
+  isAvailable: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -71,6 +104,8 @@ export interface Product {
   vendorOwnerId: string;
   vendorName: string;
   name: string;
+  brand?: string;
+  keywords?: string[];
   description?: string;
   category: string;
   price: number;
@@ -86,6 +121,9 @@ export interface Product {
 
 export interface CartItem {
   productId: string;
+  vendorProductId?: string;
+  catalogueId?: string;
+  offerSource?: 'vendorProducts' | 'products';
   vendorId: string;
   vendorOwnerId: string;
   vendorName: string;
@@ -104,7 +142,11 @@ export interface Cart {
 
 export interface OrderItem {
   productId: string;
+  vendorProductId?: string;
+  catalogueId?: string;
+  offerSource?: 'vendorProducts' | 'products';
   name: string;
+  imageUrl?: string;
   price: number;
   unit: string;
   quantity: number;
@@ -179,6 +221,7 @@ export interface Review {
   orderId: string;
   vendorId: string;
   productId?: string;
+  catalogueId?: string;
   customerId: string;
   customerName: string;
   rating: number;
@@ -205,17 +248,35 @@ export const FIELD_LIMITS = {
   SHOP_NAME_MAX: 100,
   SHOP_DESC_MAX: 1000,
   PRODUCT_NAME_MAX: 120,
+  PRODUCT_BRAND_MAX: 80,
+  PRODUCT_KEYWORDS_MAX: 15,
+  PRODUCT_KEYWORD_LEN_MAX: 40,
   PRODUCT_DESC_MAX: 1500,
   UNIT_MAX: 30,
   CATEGORY_MAX: 60,
+  SUBCATEGORY_MAX: 60,
   REVIEW_COMMENT_MAX: 600,
   IMAGE_DATA_URL_MAX: 190000,
 } as const;
 
 export const MARKET_CATEGORIES = [
+  'Fruits & Vegetables',
+  'Dairy, Bread & Eggs',
+  'Atta, Rice & Dal',
+  'Oils, Ghee & Masala',
+  'Tea, Coffee & Beverages',
+  'Snacks & Biscuits',
+  'Instant Foods & Sauces',
+  'Personal Care',
+  'Home & Cleaning',
+  'Household & Stationery',
+] as const;
+
+export const LEGACY_MARKET_CATEGORIES = [
   'Groceries & Produce',
   'Bakery & Dairy',
   'Spices & Pantry',
   'Snacks & Beverages',
   'Household & Care',
 ] as const;
+

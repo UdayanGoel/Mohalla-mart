@@ -21,10 +21,10 @@ export const ShopCard: React.FC<ShopCardProps> = ({
     <button
       type="button"
       onClick={() => onSelect(shop)}
-      className="group w-full text-left bg-[var(--card)] rounded-[8px] border border-[var(--border)] hover:border-[var(--primary)] mm-card-shadow transition-all duration-200 hover:-translate-y-0.5 overflow-hidden flex flex-col cursor-pointer focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+      className="group w-full text-left bg-[var(--card)] rounded-xl border border-[var(--border)] hover:border-[var(--primary)] mm-card-shadow transition-all duration-200 overflow-hidden flex flex-col cursor-pointer focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
     >
       {/* Cover Image */}
-      <div className="relative w-full h-[175px] sm:h-[155px] bg-[var(--secondary)] overflow-hidden">
+      <div className="relative w-full h-[142px] sm:h-[155px] bg-[var(--secondary)] overflow-hidden">
         {!imgFailed ? (
           <img
             src={shop.coverImage}
@@ -43,10 +43,9 @@ export const ShopCard: React.FC<ShopCardProps> = ({
           </div>
         )}
 
-        {/* Status + Rating Overlay */}
         <div className="absolute top-2.5 left-2.5">
           <span
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] text-[10px] font-semibold tracking-wide shadow-xs ${
+            className={`inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold tracking-wide shadow-xs ${
               shop.isOpen
                 ? 'bg-[var(--primary)] text-white'
                 : 'bg-[var(--forest)]/90 text-white/90'
@@ -57,7 +56,7 @@ export const ShopCard: React.FC<ShopCardProps> = ({
         </div>
 
         <div className="absolute bottom-2.5 right-2.5">
-          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] bg-white/95 text-[var(--forest)] text-[11px] font-bold shadow-xs tabular-nums">
+          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/95 text-[var(--forest)] text-[11px] font-bold shadow-xs tabular-nums">
             <Star className="w-3 h-3 fill-amber-400 text-amber-400" />
             {shop.rating.toFixed(1)}
           </span>
@@ -65,37 +64,37 @@ export const ShopCard: React.FC<ShopCardProps> = ({
       </div>
 
       {/* Content */}
-      <div className="p-4 flex-1 flex flex-col justify-between gap-2.5">
+      <div className="p-3.5 sm:p-4 flex-1 flex flex-col justify-between gap-2">
         <div>
           <div className="flex items-start justify-between gap-2">
-            <h3 className="font-display text-[15px] font-bold text-[var(--forest)] leading-snug group-hover:text-[var(--primary)] transition-colors">
+            <h3 className="font-display text-[15px] font-bold text-[var(--forest)] leading-snug group-hover:text-[var(--primary)] transition-colors truncate">
               {shop.name}
             </h3>
-            <ArrowUpRight className="w-4 h-4 text-[var(--primary)] shrink-0 mt-0.5 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
+            <ArrowUpRight className="w-4 h-4 text-[var(--primary)] shrink-0 mt-0.5" />
           </div>
 
-          <p className="text-[11px] text-[var(--muted-foreground)] mt-1 font-medium">
+          <p className="text-[11px] text-[var(--muted-foreground)] mt-1 font-medium line-clamp-1">
             {shop.category} · {shop.shortDescription}
           </p>
 
           {matchedProductHint && (
-            <p className="text-[11px] font-semibold text-[var(--primary)] bg-[var(--secondary)] border border-[var(--border)] rounded-[6px] px-2.5 py-1.5 mt-2">
+            <p className="text-[11px] font-semibold text-[var(--primary)] bg-[var(--secondary)] border border-[var(--border)] rounded-lg px-2.5 py-1.5 mt-2">
               {matchedProductHint}
             </p>
           )}
         </div>
 
-        <div className="pt-2 border-t border-[var(--border)]/70 flex items-center justify-between gap-2 text-[10px] sm:text-[11px] font-medium text-[var(--primary)]">
+        <div className="pt-2 border-t border-[var(--border)]/70 flex items-center justify-between gap-2 text-[11px] font-medium text-[var(--primary)]">
           <span className="inline-flex items-center gap-1 truncate">
             <MapPin className="w-3 h-3 shrink-0" />
             <span className="truncate">{shop.area}</span>
           </span>
-          <span className="inline-flex items-center gap-2 shrink-0 tabular-nums">
+          <span className="inline-flex items-center gap-1.5 shrink-0 tabular-nums">
             <span className="inline-flex items-center gap-1">
               <Clock className="w-3 h-3" />
               {shop.deliveryTime}
             </span>
-            <span className="text-[var(--muted-foreground)]">· {productCount} items</span>
+            <span className="text-[var(--muted-foreground)]">· {productCount}</span>
           </span>
         </div>
       </div>

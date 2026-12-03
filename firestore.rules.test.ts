@@ -89,4 +89,21 @@ export const DIRTY_DOZEN_CASES = [
     payload: { orderId: 'order_placed_not_delivered', rating: 5 },
     expected: 'PERMISSION_DENIED',
   },
+  {
+    name: '13. Vendor attempting to create or edit central master catalogue item',
+    collection: 'catalogue/cat_spoof',
+    operation: 'create',
+    actor: 'vendor_owner',
+    payload: { id: 'cat_spoof', slug: 'spoof-item', name: 'Spoof Item', isActive: true },
+    expected: 'PERMISSION_DENIED',
+  },
+  {
+    name: '14. Vendor creating vendorProduct for another vendor or inactive catalogue item',
+    collection: 'vendorProducts/vp_spoof',
+    operation: 'create',
+    actor: 'vendor_b',
+    payload: { id: 'vp_spoof', catalogueId: 'cat_inactive', vendorId: 'vendor_a', vendorOwnerId: 'vendor_b', price: 10, stock: 5, isAvailable: true },
+    expected: 'PERMISSION_DENIED',
+  },
 ];
+

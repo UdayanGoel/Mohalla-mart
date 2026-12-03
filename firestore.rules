@@ -73,7 +73,7 @@ service cloud.firestore {
 
     function isValidVendor(data) {
       return data.keys().hasAll(['id', 'ownerId', 'shopName', 'category', 'address', 'neighborhood', 'lat', 'lng', 'isOpen', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'shopName', 'category', 'description', 'address', 'neighborhood', 'lat', 'lng', 'imageUrl', 'isOpen', 'deliveryRadiusKm', 'ratingAvg', 'reviewCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'shopName', 'category', 'description', 'address', 'neighborhood', 'lat', 'lng', 'imageUrl', 'isOpen', 'isActive', 'deliveryRadiusKm', 'deliveryFee', 'estimatedDeliveryMins', 'ratingAvg', 'reviewCount', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.ownerId)
         && data.shopName is string && data.shopName.size() >= 2 && data.shopName.size() <= 100
@@ -85,21 +85,60 @@ service cloud.firestore {
         && data.lng is number && data.lng >= -180 && data.lng <= 180
         && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 200000))
         && data.isOpen is bool
+        && (!('isActive' in data) || data.isActive is bool)
         && (!('deliveryRadiusKm' in data) || (data.deliveryRadiusKm is number && data.deliveryRadiusKm > 0 && data.deliveryRadiusKm <= 50))
+        && (!('deliveryFee' in data) || (data.deliveryFee is number && data.deliveryFee >= 0 && data.deliveryFee <= 500))
+        && (!('estimatedDeliveryMins' in data) || (data.estimatedDeliveryMins is int && data.estimatedDeliveryMins >= 5 && data.estimatedDeliveryMins <= 240))
         && (!('ratingAvg' in data) || (data.ratingAvg is number && data.ratingAvg >= 0 && data.ratingAvg <= 5))
         && (!('reviewCount' in data) || (data.reviewCount is int && data.reviewCount >= 0))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
+    function isValidCatalogueItem(data) {
+      return data.keys().hasAll(['id', 'slug', 'name', 'category', 'subcategory', 'unit', 'description', 'imageUrl', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'slug', 'name', 'category', 'subcategory', 'brand', 'unit', 'description', 'imageUrl', 'keywords', 'isActive', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 160 && data.slug.matches('^[a-z0-9\\-]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
+        && data.subcategory is string && data.subcategory.size() >= 2 && data.subcategory.size() <= 60
+        && (!('brand' in data) || (data.brand is string && data.brand.size() <= 80))
+        && data.unit is string && data.unit.size() >= 1 && data.unit.size() <= 30
+        && data.description is string && data.description.size() <= 1500
+        && data.imageUrl is string && data.imageUrl.size() >= 5 && data.imageUrl.size() <= 2000
+        && (!('keywords' in data) || (data.keywords is list && data.keywords.size() <= 15 && (data.keywords.size() == 0 || (data.keywords[0] is string && data.keywords[0].size() <= 40))))
+        && data.isActive is bool
+        && isValidId(data.createdBy)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidVendorProduct(data) {
+      return data.keys().hasAll(['id', 'catalogueId', 'vendorId', 'vendorOwnerId', 'vendorName', 'price', 'stock', 'isAvailable', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'catalogueId', 'vendorId', 'vendorOwnerId', 'vendorName', 'price', 'stock', 'isAvailable', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.catalogueId)
+        && isValidId(data.vendorId)
+        && isValidId(data.vendorOwnerId)
+        && data.vendorName is string && data.vendorName.size() >= 1 && data.vendorName.size() <= 100
+        && data.price is number && data.price > 0 && data.price <= 1000000
+        && data.stock is int && data.stock >= 0 && data.stock <= 100000
+        && data.isAvailable is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidProduct(data) {
       return data.keys().hasAll(['id', 'vendorId', 'vendorOwnerId', 'vendorName', 'name', 'category', 'price', 'unit', 'stock', 'isAvailable', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'vendorId', 'vendorOwnerId', 'vendorName', 'name', 'description', 'category', 'price', 'unit', 'stock', 'imageUrl', 'isAvailable', 'ratingAvg', 'reviewCount', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'vendorId', 'vendorOwnerId', 'vendorName', 'name', 'brand', 'keywords', 'description', 'category', 'price', 'unit', 'stock', 'imageUrl', 'isAvailable', 'ratingAvg', 'reviewCount', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.vendorId)
         && isValidId(data.vendorOwnerId)
         && data.vendorName is string && data.vendorName.size() >= 1 && data.vendorName.size() <= 100
         && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && (!('brand' in data) || (data.brand is string && data.brand.size() <= 80))
+        && (!('keywords' in data) || (data.keywords is list && data.keywords.size() <= 15 && (data.keywords.size() == 0 || (data.keywords[0] is string && data.keywords[0].size() <= 40))))
         && (!('description' in data) || (data.description is string && data.description.size() <= 1500))
         && data.category is string && data.category.size() >= 2 && data.category.size() <= 60
         && data.price is number && data.price > 0 && data.price <= 1000000
@@ -195,11 +234,12 @@ service cloud.firestore {
 
     function isValidReview(data) {
       return data.keys().hasAll(['id', 'orderId', 'vendorId', 'customerId', 'customerName', 'rating', 'comment', 'createdAt'])
-        && data.keys().hasOnly(['id', 'orderId', 'vendorId', 'productId', 'customerId', 'customerName', 'rating', 'comment', 'createdAt'])
+        && data.keys().hasOnly(['id', 'orderId', 'vendorId', 'productId', 'catalogueId', 'customerId', 'customerName', 'rating', 'comment', 'createdAt'])
         && isValidId(data.id)
         && isValidId(data.orderId)
         && isValidId(data.vendorId)
         && (!('productId' in data) || (data.productId is string && data.productId.size() <= 128))
+        && (!('catalogueId' in data) || (data.catalogueId is string && data.catalogueId.size() <= 128))
         && isValidId(data.customerId)
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
         && data.rating is int && data.rating >= 1 && data.rating <= 5
@@ -256,11 +296,52 @@ service cloud.firestore {
           incoming().ownerId == existing().ownerId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'category', 'description', 'address', 'neighborhood', 'lat', 'lng', 'imageUrl', 'isOpen', 'deliveryRadiusKm', 'updatedAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['shopName', 'category', 'description', 'address', 'neighborhood', 'lat', 'lng', 'imageUrl', 'isOpen', 'isActive', 'deliveryRadiusKm', 'deliveryFee', 'estimatedDeliveryMins', 'updatedAt']) &&
           hasRegisteredRole('vendor')
         )
       );
       allow delete: if isVerified() && isValidId(vendorId) && ((existing().ownerId == request.auth.uid && hasRegisteredRole('vendor')) || isAdmin());
+    }
+
+    match /catalogue/{catalogueId} {
+      allow get: if isValidId(catalogueId) && (resource == null || existing().isActive == true || isAdmin());
+      allow list: if resource.data.isActive == true || isAdmin();
+      allow create: if isAdmin() && isValidId(catalogueId) && isValidCatalogueItem(incoming()) && incoming().id == catalogueId && incoming().createdBy == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(catalogueId) && isValidCatalogueItem(incoming()) && incoming().id == existing().id && incoming().createdBy == existing().createdBy && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(catalogueId);
+    }
+
+    match /vendorProducts/{offerId} {
+      allow get: if isValidId(offerId);
+      allow list: if resource.data.price > 0;
+      allow create: if isVerified() && isValidId(offerId) && isValidVendorProduct(incoming()) && incoming().id == offerId && incoming().vendorOwnerId == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time && (hasRegisteredRole('vendor') || isAdmin()) && existsAfter(/databases/$(database)/documents/vendors/$(incoming().vendorId)) && getAfter(/databases/$(database)/documents/vendors/$(incoming().vendorId)).data.ownerId == request.auth.uid && exists(/databases/$(database)/documents/catalogue/$(incoming().catalogueId)) && get(/databases/$(database)/documents/catalogue/$(incoming().catalogueId)).data.isActive == true;
+      allow update: if isVerified() && isValidId(offerId) && isValidVendorProduct(incoming()) && (
+        isAdmin() || (
+          existing().vendorOwnerId == request.auth.uid &&
+          incoming().id == existing().id &&
+          incoming().catalogueId == existing().catalogueId &&
+          incoming().vendorId == existing().vendorId &&
+          incoming().vendorOwnerId == existing().vendorOwnerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['vendorName', 'price', 'stock', 'isAvailable', 'updatedAt']) &&
+          hasRegisteredRole('vendor')
+        ) || (
+          hasRegisteredRole('customer') &&
+          incoming().id == existing().id &&
+          incoming().catalogueId == existing().catalogueId &&
+          incoming().vendorId == existing().vendorId &&
+          incoming().vendorOwnerId == existing().vendorOwnerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().stock is int &&
+          incoming().stock >= 0 &&
+          incoming().stock < existing().stock &&
+          (existing().stock - incoming().stock) <= 50 &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['stock', 'updatedAt'])
+        )
+      );
+      allow delete: if isVerified() && isValidId(offerId) && ((existing().vendorOwnerId == request.auth.uid && hasRegisteredRole('vendor')) || isAdmin());
     }
 
     match /products/{productId} {
@@ -275,7 +356,7 @@ service cloud.firestore {
           incoming().vendorOwnerId == existing().vendorOwnerId &&
           incoming().createdAt == existing().createdAt &&
           incoming().updatedAt == request.time &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'price', 'unit', 'stock', 'imageUrl', 'isAvailable', 'updatedAt']) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'brand', 'keywords', 'description', 'category', 'price', 'unit', 'stock', 'imageUrl', 'isAvailable', 'updatedAt']) &&
           hasRegisteredRole('vendor')
         ) || (
           hasRegisteredRole('customer') &&
@@ -389,7 +470,7 @@ service cloud.firestore {
     match /reviews/{reviewId} {
       allow get: if isValidId(reviewId);
       allow list: if resource.data.rating >= 1;
-      allow create: if isVerified() && isValidId(reviewId) && isValidReview(incoming()) && incoming().id == reviewId && incoming().customerId == request.auth.uid && incoming().createdAt == request.time && hasRegisteredRole('customer') && exists(/databases/$(database)/documents/orders/$(incoming().orderId)) && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'delivered';
+      allow create: if isVerified() && isValidId(reviewId) && isValidReview(incoming()) && incoming().id == reviewId && incoming().customerId == request.auth.uid && incoming().createdAt == request.time && hasRegisteredRole('customer') && exists(/databases/$(database)/documents/orders/$(incoming().orderId)) && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.customerId == request.auth.uid && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.vendorId == incoming().vendorId && get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'delivered';
       allow delete: if isVerified() && isValidId(reviewId) && ((existing().customerId == request.auth.uid && hasRegisteredRole('customer')) || isAdmin());
     }
 

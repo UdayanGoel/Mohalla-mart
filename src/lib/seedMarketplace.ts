@@ -10,7 +10,11 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, makeId, OperationType } from './firebase';
 import { DEFAULT_CENTER, GENERATED_ASSETS } from './geo';
-import { FIELD_LIMITS, MARKET_CATEGORIES } from '../types/marketplace';
+import {
+  FIELD_LIMITS,
+  MARKET_CATEGORIES,
+  type CatalogueItem,
+} from '../types/marketplace';
 
 interface StarterShopSeed {
   shopName: string;
@@ -20,270 +24,82 @@ interface StarterShopSeed {
   imageUrl: string;
   latOffset: number;
   lngOffset: number;
-  ratingAvg: number;
-  reviewCount: number;
-  products: Array<{
-    name: string;
-    category: (typeof MARKET_CATEGORIES)[number];
+  deliveryFee: number;
+  offers: Array<{
+    catalogueId: string;
     price: number;
-    unit: string;
     stock: number;
-    imageUrl: string;
-    description: string;
-    ratingAvg: number;
-    reviewCount: number;
   }>;
 }
 
 const STARTER_SHOPS: StarterShopSeed[] = [
   {
-    shopName: 'GreenLeaf Mohalla Organics',
-    category: 'Groceries & Produce',
+    shopName: 'GreenLeaf Mohalla Fresh',
+    category: 'Fruits & Vegetables',
     description:
-      'Farm-fresh neighbourhood vegetables, leafy greens, seasonal fruits, and daily organic staples delivered fresh.',
+      'Farm-fresh neighbourhood vegetables, leafy greens, seasonal fruits, and everyday staples delivered fresh.',
     address: '14 Market Square, Central Block',
     imageUrl: GENERATED_ASSETS.shopGreens,
     latOffset: 0.002,
     lngOffset: 0.002,
-    ratingAvg: 4.8,
-    reviewCount: 42,
-    products: [
-      {
-        name: 'Organic Neighbourhood Produce Basket',
-        category: 'Groceries & Produce',
-        price: 240,
-        unit: '1.5 kg pack',
-        stock: 22,
-        imageUrl: GENERATED_ASSETS.productBasket,
-        description:
-          'Handpicked seasonal spinach, ripe vine tomatoes, Hass avocados, and fresh lemons harvested for same-day local delivery.',
-        ratingAvg: 4.9,
-        reviewCount: 19,
-      },
-      {
-        name: 'Crisp Baby Spinach & Fresh Coriander Pack',
-        category: 'Groceries & Produce',
-        price: 65,
-        unit: '350g bundle',
-        stock: 34,
-        imageUrl: GENERATED_ASSETS.shopGreens,
-        description:
-          'Triple-washed tender palak leaves paired with aromatic farm coriander bunched fresh every morning.',
-        ratingAvg: 4.7,
-        reviewCount: 14,
-      },
-      {
-        name: 'Desi Heirloom Tomatoes & Red Onions Combo',
-        category: 'Groceries & Produce',
-        price: 110,
-        unit: '2 kg combo',
-        stock: 28,
-        imageUrl: GENERATED_ASSETS.productBasket,
-        description:
-          'Kitchen everyday combo of 1 kg juicy vine tomatoes and 1 kg crisp Nashik red onions.',
-        ratingAvg: 4.8,
-        reviewCount: 16,
-      },
+    deliveryFee: 15,
+    offers: [
+      { catalogueId: 'cat_red_apples', price: 145, stock: 24 },
+      { catalogueId: 'cat_bananas', price: 48, stock: 30 },
+      { catalogueId: 'cat_tomatoes', price: 32, stock: 40 },
+      { catalogueId: 'cat_red_onions', price: 44, stock: 35 },
+      { catalogueId: 'cat_potatoes', price: 34, stock: 45 },
+      { catalogueId: 'cat_spinach', price: 28, stock: 22 },
+      { catalogueId: 'cat_coriander', price: 18, stock: 28 },
+      { catalogueId: 'cat_ginger', price: 38, stock: 25 },
+      { catalogueId: 'cat_amul_butter_100', price: 58, stock: 20 },
+      { catalogueId: 'cat_aashirvaad_atta', price: 285, stock: 16 },
     ],
   },
   {
-    shopName: 'Sunrise Artisan Bakery & Dairy',
-    category: 'Bakery & Dairy',
+    shopName: 'Sunrise Dairy & Daily Mart',
+    category: 'Dairy, Bread & Eggs',
     description:
-      'Small-batch sourdough loaves, fresh A2 dairy milk, cultured butter, and homestyle paneer crafted every dawn.',
+      'Morning milk, cultured butter, paneer, freshly baked loaves, farm eggs, and breakfast pantry essentials.',
     address: '8 Bakery Lane, Main Market',
     imageUrl: GENERATED_ASSETS.shopBakery,
     latOffset: -0.0025,
     lngOffset: 0.003,
-    ratingAvg: 4.9,
-    reviewCount: 56,
-    products: [
-      {
-        name: 'Artisan Morning Sourdough & Farm Milk Bundle',
-        category: 'Bakery & Dairy',
-        price: 195,
-        unit: '1 loaf + 500ml',
-        stock: 16,
-        imageUrl: GENERATED_ASSETS.shopBakery,
-        description:
-          'Slow-fermented crusty country sourdough baked at dawn alongside chilled glass-bottled local dairy milk.',
-        ratingAvg: 4.9,
-        reviewCount: 24,
-      },
-      {
-        name: 'Fresh Malai Paneer & Creamy Curd Tub',
-        category: 'Bakery & Dairy',
-        price: 155,
-        unit: '200g + 400g',
-        stock: 24,
-        imageUrl: GENERATED_ASSETS.shopBakery,
-        description:
-          'Soft non-preservative cottage cheese paired with thick, naturally set homestyle dahi.',
-        ratingAvg: 4.8,
-        reviewCount: 21,
-      },
-      {
-        name: 'A2 Bilona Cultured Cow Ghee',
-        category: 'Bakery & Dairy',
-        price: 490,
-        unit: '300 ml jar',
-        stock: 15,
-        imageUrl: GENERATED_ASSETS.productPantry,
-        description:
-          'Traditional slow-churned golden ghee made from cultured curd for rich everyday aroma.',
-        ratingAvg: 4.9,
-        reviewCount: 18,
-      },
+    deliveryFee: 20,
+    offers: [
+      { catalogueId: 'cat_amul_gold_milk', price: 68, stock: 32 },
+      { catalogueId: 'cat_mother_dairy_milk', price: 56, stock: 28 },
+      { catalogueId: 'cat_amul_paneer', price: 92, stock: 22 },
+      { catalogueId: 'cat_amul_butter_100', price: 60, stock: 26 },
+      { catalogueId: 'cat_amul_masti_dahi', price: 36, stock: 24 },
+      { catalogueId: 'cat_white_bread', price: 45, stock: 18 },
+      { catalogueId: 'cat_white_eggs', price: 54, stock: 30 },
+      { catalogueId: 'cat_red_apples', price: 152, stock: 18 },
+      { catalogueId: 'cat_maggi_noodles', price: 56, stock: 35 },
+      { catalogueId: 'cat_parle_g', price: 25, stock: 40 },
     ],
   },
   {
-    shopName: 'Bazaar Spice & Daily Pantry',
-    category: 'Spices & Pantry',
+    shopName: 'Bazaar Kirana & Staples',
+    category: 'Atta, Rice & Dal',
     description:
-      'Stone-ground whole spices, aged basmati grains, cold-pressed cooking oils, and everyday kitchen pantry staples.',
+      'Everyday wheat atta, aged basmati rice, unpolished dals, edible oils, spices, and household essentials.',
     address: '27 Spice Row, Neighbourhood Chowk',
     imageUrl: GENERATED_ASSETS.productPantry,
     latOffset: 0.0015,
     lngOffset: -0.003,
-    ratingAvg: 4.7,
-    reviewCount: 38,
-    products: [
-      {
-        name: 'Single-Origin Golden Turmeric & Whole Spices',
-        category: 'Spices & Pantry',
-        price: 185,
-        unit: '250g jar',
-        stock: 30,
-        imageUrl: GENERATED_ASSETS.productPantry,
-        description:
-          'Aromatic stone-ground Lakadong turmeric and whole green cardamom packed in reusable glass jars.',
-        ratingAvg: 4.8,
-        reviewCount: 15,
-      },
-      {
-        name: 'Aged Himalayan Basmati & Cold-Pressed Oil Combo',
-        category: 'Spices & Pantry',
-        price: 460,
-        unit: 'Combo pack',
-        stock: 14,
-        imageUrl: GENERATED_ASSETS.productPantry,
-        description:
-          'Long-grain aged basmati rice paired with cold-pressed virgin cooking oil for wholesome home meals.',
-        ratingAvg: 4.7,
-        reviewCount: 12,
-      },
-      {
-        name: 'Roasted Chana Dal & Garam Masala Tin',
-        category: 'Spices & Pantry',
-        price: 140,
-        unit: '400g pack',
-        stock: 25,
-        imageUrl: GENERATED_ASSETS.productPantry,
-        description:
-          'Small-batch spice blend roasted over low heat with cumin, black pepper, cloves, and bay leaf.',
-        ratingAvg: 4.6,
-        reviewCount: 11,
-      },
-    ],
-  },
-  {
-    shopName: 'Chai & Crunch Neighbourhood Cafe',
-    category: 'Snacks & Beverages',
-    description:
-      'Freshly blended masala chai, cold-brew filter coffee, roasted millet snacks, and evening tea-time treats.',
-    address: '4 Corner Arcade, Park Road',
-    imageUrl: GENERATED_ASSETS.heroMarket,
-    latOffset: -0.0018,
-    lngOffset: -0.0022,
-    ratingAvg: 4.8,
-    reviewCount: 31,
-    products: [
-      {
-        name: 'Assam Cardamom Masala Chai Blend',
-        category: 'Snacks & Beverages',
-        price: 160,
-        unit: '250g pouch',
-        stock: 26,
-        imageUrl: GENERATED_ASSETS.productPantry,
-        description:
-          'Brisk single-estate Assam CTC tea blended with crushed green cardamom, ginger, and cinnamon.',
-        ratingAvg: 4.9,
-        reviewCount: 17,
-      },
-      {
-        name: 'Roasted Almond & Millet Breakfast Biscotti',
-        category: 'Snacks & Beverages',
-        price: 145,
-        unit: '200g tin',
-        stock: 20,
-        imageUrl: GENERATED_ASSETS.shopBakery,
-        description:
-          'Crisp twice-baked ragi and almond cookies lightly sweetened with organic jaggery.',
-        ratingAvg: 4.7,
-        reviewCount: 14,
-      },
-      {
-        name: 'Cold-Pressed Valencia Orange & Mint Juice',
-        category: 'Snacks & Beverages',
-        price: 95,
-        unit: '300 ml bottle',
-        stock: 30,
-        imageUrl: GENERATED_ASSETS.productBasket,
-        description:
-          'Chilled 100% pure pressed citrus juice with crushed garden mint leaves and zero added sugar.',
-        ratingAvg: 4.8,
-        reviewCount: 13,
-      },
-    ],
-  },
-  {
-    shopName: 'PureHome Essentials & Care',
-    category: 'Household & Care',
-    description:
-      'Eco-friendly home cleaners, herbal handwashes, biodegradable kitchen wipes, and daily personal care essentials.',
-    address: '19 Residency Lane, Block C',
-    imageUrl: GENERATED_ASSETS.shopGreens,
-    latOffset: 0.0032,
-    lngOffset: -0.0012,
-    ratingAvg: 4.6,
-    reviewCount: 27,
-    products: [
-      {
-        name: 'Plant-Based Citrus Dish & Surface Wash',
-        category: 'Household & Care',
-        price: 175,
-        unit: '500 ml bottle',
-        stock: 18,
-        imageUrl: GENERATED_ASSETS.productPantry,
-        description:
-          'Gentle coconut-derived kitchen cleaner infused with natural lemon peel oil for sparkling utensils.',
-        ratingAvg: 4.7,
-        reviewCount: 12,
-      },
-      {
-        name: 'Neem & Eucalyptus Herbal Handwash',
-        category: 'Household & Care',
-        price: 135,
-        unit: '300 ml pump',
-        stock: 25,
-        imageUrl: GENERATED_ASSETS.shopGreens,
-        description:
-          'Moisturizing plant-based hand cleanser with cold-pressed neem extract and fresh eucalyptus.',
-        ratingAvg: 4.8,
-        reviewCount: 15,
-      },
-      {
-        name: 'Bamboo Kitchen Towels & Natural Laundry Liquid',
-        category: 'Household & Care',
-        price: 290,
-        unit: '1 L + 2 rolls',
-        stock: 16,
-        imageUrl: GENERATED_ASSETS.productBasket,
-        description:
-          'Unbleached absorbent bamboo paper rolls bundled with enzyme-free plant laundry detergent.',
-        ratingAvg: 4.6,
-        reviewCount: 9,
-      },
+    deliveryFee: 25,
+    offers: [
+      { catalogueId: 'cat_aashirvaad_atta', price: 279, stock: 20 },
+      { catalogueId: 'cat_india_gate_basmati', price: 165, stock: 24 },
+      { catalogueId: 'cat_daawat_basmati', price: 118, stock: 25 },
+      { catalogueId: 'cat_toor_dal', price: 174, stock: 22 },
+      { catalogueId: 'cat_fortune_sunflower', price: 148, stock: 28 },
+      { catalogueId: 'cat_amul_ghee', price: 315, stock: 15 },
+      { catalogueId: 'cat_tata_salt', price: 28, stock: 45 },
+      { catalogueId: 'cat_amul_butter_100', price: 59, stock: 18 },
+      { catalogueId: 'cat_tata_tea_gold', price: 245, stock: 20 },
+      { catalogueId: 'cat_surf_excel', price: 138, stock: 22 },
     ],
   },
 ];
@@ -305,9 +121,8 @@ function clampCoords(lat?: number, lng?: number) {
 }
 
 /**
- * Checks Firestore for existing shops (`vendors`) and `products`.
- * If neither exists yet, writes initial dummy shops spanning all marketplace
- * categories and their products (complete with location and vendor metadata).
+ * Seeds starter local shops and multi-vendor offers linked to active master
+ * `catalogue` items ONLY if `vendors` is currently empty. Never fabricates ratings.
  */
 export async function seedInitialMarketplaceIfEmpty(params: {
   ownerUid: string;
@@ -325,16 +140,16 @@ export async function seedInitialMarketplaceIfEmpty(params: {
   }
 
   inFlightInitialSeed = (async () => {
-    const [vendorsSnap, productsSnap] = await Promise.all([
+    const [vendorsSnap, activeCatSnap] = await Promise.all([
       getDocs(query(collection(db, 'vendors'), where('lat', '>=', -90), limit(1))).catch(
         (err) => handleFirestoreError(err, OperationType.LIST, 'vendors')
       ),
-      getDocs(query(collection(db, 'products'), where('price', '>', 0), limit(1))).catch(
-        (err) => handleFirestoreError(err, OperationType.LIST, 'products')
+      getDocs(query(collection(db, 'catalogue'), where('isActive', '==', true))).catch(
+        (err) => handleFirestoreError(err, OperationType.LIST, 'catalogue')
       ),
     ]);
 
-    if (!vendorsSnap.empty || !productsSnap.empty) {
+    if (!vendorsSnap.empty || activeCatSnap.empty) {
       return {
         seeded: false,
         shopCount: 0,
@@ -343,11 +158,14 @@ export async function seedInitialMarketplaceIfEmpty(params: {
       };
     }
 
-    const result = await seedStarterShopsAndProducts(params);
+    const activeCatIds = new Set(
+      activeCatSnap.docs.map((d) => (d.data() as CatalogueItem).id || d.id)
+    );
+    const result = await seedStarterShopsAndOffers(params, activeCatIds);
     return {
-      seeded: true,
+      seeded: result.shopCount > 0,
       shopCount: result.shopCount,
-      productCount: result.productCount,
+      productCount: result.offerCount,
       categories: [...MARKET_CATEGORIES],
     };
   })().finally(() => {
@@ -357,12 +175,15 @@ export async function seedInitialMarketplaceIfEmpty(params: {
   return inFlightInitialSeed;
 }
 
-export async function seedStarterShopsAndProducts(params: {
-  ownerUid: string;
-  lat?: number;
-  lng?: number;
-  neighborhood?: string;
-}): Promise<{ shopCount: number; productCount: number }> {
+export async function seedStarterShopsAndOffers(
+  params: {
+    ownerUid: string;
+    lat?: number;
+    lng?: number;
+    neighborhood?: string;
+  },
+  activeCatalogueIds?: Set<string>
+): Promise<{ shopCount: number; offerCount: number }> {
   const { baseLat, baseLng } = clampCoords(params.lat, params.lng);
   const rawNeighborhood =
     params.neighborhood?.trim() || DEFAULT_CENTER.neighborhood;
@@ -371,7 +192,7 @@ export async function seedStarterShopsAndProducts(params: {
   ).slice(0, 100);
 
   const batch = writeBatch(db);
-  let productCount = 0;
+  let offerCount = 0;
 
   for (const shop of STARTER_SHOPS) {
     const vendorId = makeId('shop');
@@ -397,31 +218,28 @@ export async function seedStarterShopsAndProducts(params: {
       lng: shopLng,
       imageUrl: shop.imageUrl,
       isOpen: true,
+      isActive: true,
       deliveryRadiusKm: 10,
-      ratingAvg: shop.ratingAvg,
-      reviewCount: shop.reviewCount,
+      deliveryFee: shop.deliveryFee,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
 
-    for (const item of shop.products) {
-      const productId = makeId('prod');
-      productCount += 1;
-      batch.set(doc(db, 'products', productId), {
-        id: productId,
+    for (const offer of shop.offers) {
+      if (activeCatalogueIds && !activeCatalogueIds.has(offer.catalogueId)) {
+        continue;
+      }
+      const offerId = `vp_${vendorId}__${offer.catalogueId}`.slice(0, 128);
+      offerCount += 1;
+      batch.set(doc(db, 'vendorProducts', offerId), {
+        id: offerId,
+        catalogueId: offer.catalogueId,
         vendorId,
         vendorOwnerId: params.ownerUid,
         vendorName: shopName,
-        name: item.name.slice(0, FIELD_LIMITS.PRODUCT_NAME_MAX),
-        description: item.description.slice(0, FIELD_LIMITS.PRODUCT_DESC_MAX),
-        category: item.category,
-        price: item.price,
-        unit: item.unit.slice(0, FIELD_LIMITS.UNIT_MAX),
-        stock: item.stock,
-        imageUrl: item.imageUrl,
+        price: offer.price,
+        stock: offer.stock,
         isAvailable: true,
-        ratingAvg: item.ratingAvg,
-        reviewCount: item.reviewCount,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -434,9 +252,13 @@ export async function seedStarterShopsAndProducts(params: {
       handleFirestoreError(err, OperationType.WRITE, 'vendors/starter_seed')
     );
 
-  return { shopCount: STARTER_SHOPS.length, productCount };
+  return { shopCount: STARTER_SHOPS.length, offerCount };
 }
 
+/**
+ * Adds a starter bundle of offers from active master `catalogue` items for
+ * a vendor's own shop (used optionally from Vendor Dashboard).
+ */
 export async function seedVendorCatalog(params: {
   ownerUid: string;
   existingVendorId?: string;
@@ -447,7 +269,7 @@ export async function seedVendorCatalog(params: {
 }): Promise<{ vendorId: string; productCount: number }> {
   const vendorId = params.existingVendorId || makeId('shop');
   const vName = (
-    params.existingVendorName || 'GreenLeaf Mohalla Organics'
+    params.existingVendorName || 'Neighbourhood Kirana Store'
   ).slice(0, FIELD_LIMITS.SHOP_NAME_MAX);
   const { baseLat, baseLng } = clampCoords(params.lat, params.lng);
   const rawNeighborhood =
@@ -456,6 +278,10 @@ export async function seedVendorCatalog(params: {
     rawNeighborhood.length >= 2 ? rawNeighborhood : DEFAULT_CENTER.neighborhood
   ).slice(0, 100);
 
+  const activeCatSnap = await getDocs(
+    query(collection(db, 'catalogue'), where('isActive', '==', true), limit(10))
+  ).catch((err) => handleFirestoreError(err, OperationType.LIST, 'catalogue'));
+
   const batch = writeBatch(db);
 
   if (!params.existingVendorId) {
@@ -463,49 +289,58 @@ export async function seedVendorCatalog(params: {
       id: vendorId,
       ownerId: params.ownerUid,
       shopName: vName,
-      category: 'Groceries & Produce',
+      category: MARKET_CATEGORIES[0],
       description:
-        'Farm-fresh neighbourhood vegetables, daily staples, artisan bakery, and pantry essentials.',
+        'Local neighbourhood kirana and grocery store supplying verified master catalogue essentials.',
       address: `14 Market Square, ${cleanNeighborhood}`.slice(0, 250),
       neighborhood: cleanNeighborhood,
       lat: baseLat,
       lng: baseLng,
       imageUrl: GENERATED_ASSETS.shopGreens,
       isOpen: true,
+      isActive: true,
       deliveryRadiusKm: 10,
-      ratingAvg: 4.8,
-      reviewCount: 24,
+      deliveryFee: 20,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
   }
 
-  const allItems = STARTER_SHOPS.flatMap((s) => s.products).slice(0, 8);
-  for (const item of allItems) {
-    const productId = makeId('prod');
-    batch.set(doc(db, 'products', productId), {
-      id: productId,
+  const docs = activeCatSnap.docs;
+  if (docs.length === 0) {
+    if (!params.existingVendorId) {
+      await batch
+        .commit()
+        .catch((err) => handleFirestoreError(err, OperationType.WRITE, `vendors/${vendorId}`));
+    }
+    return { vendorId, productCount: 0 };
+  }
+
+  const idsToUse = docs.map((d) => (d.data() as CatalogueItem).id || d.id);
+
+  const samplePrices = [48, 58, 92, 145, 285, 165, 36, 120, 68, 44];
+  let count = 0;
+
+  idsToUse.slice(0, 8).forEach((catalogueId, idx) => {
+    const offerId = `vp_${vendorId}__${catalogueId}`.slice(0, 128);
+    count += 1;
+    batch.set(doc(db, 'vendorProducts', offerId), {
+      id: offerId,
+      catalogueId,
       vendorId,
       vendorOwnerId: params.ownerUid,
       vendorName: vName,
-      name: item.name.slice(0, FIELD_LIMITS.PRODUCT_NAME_MAX),
-      description: item.description.slice(0, FIELD_LIMITS.PRODUCT_DESC_MAX),
-      category: item.category,
-      price: item.price,
-      unit: item.unit.slice(0, FIELD_LIMITS.UNIT_MAX),
-      stock: item.stock,
-      imageUrl: item.imageUrl,
+      price: samplePrices[idx % samplePrices.length],
+      stock: 20,
       isAvailable: true,
-      ratingAvg: item.ratingAvg,
-      reviewCount: item.reviewCount,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-  }
+  });
 
   await batch
     .commit()
     .catch((err) => handleFirestoreError(err, OperationType.WRITE, `vendors/${vendorId}`));
 
-  return { vendorId, productCount: allItems.length };
+  return { vendorId, productCount: count };
 }

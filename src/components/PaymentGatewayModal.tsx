@@ -9,7 +9,7 @@ import {
 } from '../lib/firebase';
 import { formatINR } from '../lib/geo';
 import { safeParseJsonResponse } from '../lib/http';
-import type { Order, Product } from '../types/marketplace';
+import type { Order, Product, VendorProduct } from '../types/marketplace';
 
 interface PaymentGatewayModalProps {
   order: Order | null;
@@ -266,30 +266,39 @@ export const PaymentGatewayModal: React.FC<PaymentGatewayModalProps> = ({
 
       // Atomically verify live stock, decrement stock, record payment ledger, place order, and notify vendor
       await runTransaction(db, async (tx) => {
-        const productSnaps: Array<{
+        const inventorySnaps: Array<{
           ref: ReturnType<typeof doc>;
-          data: Product;
+          stock: number;
           qty: number;
         }> = [];
 
         for (const item of order.items) {
-          const pRef = doc(db, 'products', item.productId);
+          const usesVendorOffer =
+            item.offerSource === 'vendorProducts' || Boolean(item.vendorProductId);
+          const targetId = usesVendorOffer
+            ? item.vendorProductId || item.productId
+            : item.productId;
+          const pRef = doc(
+            db,
+            usesVendorOffer ? 'vendorProducts' : 'products',
+            targetId
+          );
           const pSnap = await tx.get(pRef);
           if (!pSnap.exists()) {
             throw new Error(`"${item.name}" is no longer available in this shop.`);
           }
-          const pData = pSnap.data() as Product;
+          const pData = pSnap.data() as VendorProduct | Product;
           if (!pData.isAvailable || pData.stock < item.quantity) {
             throw new Error(
               `"${item.name}" only has ${pData.stock} left in stock. Please cancel and update your basket.`
             );
           }
-          productSnaps.push({ ref: pRef, data: pData, qty: item.quantity });
+          inventorySnaps.push({ ref: pRef, stock: pData.stock, qty: item.quantity });
         }
 
-        for (const entry of productSnaps) {
+        for (const entry of inventorySnaps) {
           tx.update(entry.ref, {
-            stock: entry.data.stock - entry.qty,
+            stock: Math.max(0, Math.floor(entry.stock - entry.qty)),
             updatedAt: serverTimestamp(),
           });
         }
@@ -347,27 +356,30 @@ export const PaymentGatewayModal: React.FC<PaymentGatewayModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-md shadow-2xl overflow-hidden max-h-[92vh] overflow-y-auto pb-safe">
-        <div className="px-5 sm:px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <span className="w-8 h-8 rounded-xl bg-emerald-50 text-[#0C831F] flex items-center justify-center">
+      <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-md shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col pb-safe">
+        <div className="flex justify-center pt-2.5 pb-1 sm:hidden shrink-0">
+          <span className="w-10 h-1 rounded-full bg-slate-300" />
+        </div>
+        <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span className="w-8 h-8 rounded-xl bg-emerald-50 text-[#0C831F] flex items-center justify-center shrink-0">
               <Lock className="w-4 h-4" />
             </span>
-            <h2 className="font-display text-base font-bold text-slate-900">
+            <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 truncate">
               Mohalla Pay · Sandbox Checkout
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-2 text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer shrink-0"
             aria-label="Close payment modal"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-5 sm:p-6 space-y-5">
+        <div className="p-4 sm:p-6 flex-1 overflow-y-auto space-y-5">
           <div className="p-4 rounded-2xl bg-[#F7F9F8] border border-slate-200 flex items-center justify-between gap-3">
             <div className="min-w-0">
               <div className="text-xs text-slate-500 truncate">
@@ -377,7 +389,7 @@ export const PaymentGatewayModal: React.FC<PaymentGatewayModalProps> = ({
                 Order {order.id}
               </div>
             </div>
-            <div className="font-mono text-xl font-bold text-[#0C831F] tabular-nums shrink-0">
+            <div className="font-mono text-lg sm:text-xl font-bold text-[#0C831F] tabular-nums shrink-0">
               {formatINR(order.totalAmount)}
             </div>
           </div>
@@ -399,7 +411,7 @@ export const PaymentGatewayModal: React.FC<PaymentGatewayModalProps> = ({
                     key={opt.id}
                     type="button"
                     onClick={() => setMethod(opt.id)}
-                    className={`p-3 min-h-[68px] rounded-xl border text-center transition-colors cursor-pointer flex flex-col items-center justify-center ${
+                    className={`px-1.5 py-2.5 sm:p-3 min-h-[68px] rounded-xl border text-center transition-colors cursor-pointer flex flex-col items-center justify-center ${
                       active
                         ? 'border-[#0C831F] bg-emerald-50 text-[#0C831F]'
                         : 'border-slate-200 text-slate-700 hover:border-slate-300 bg-white'
@@ -424,7 +436,7 @@ export const PaymentGatewayModal: React.FC<PaymentGatewayModalProps> = ({
                 type="text"
                 value={upiHandle}
                 onChange={(e) => setUpiHandle(e.target.value)}
-                className="w-full px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                className="w-full px-3.5 min-h-[44px] text-base sm:text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
               />
             </div>
           )}
@@ -455,26 +467,26 @@ export const PaymentGatewayModal: React.FC<PaymentGatewayModalProps> = ({
                 : 'Sandbox checkout verifies amount and HMAC signature before Firestore marks this order as paid (no real charges).'}
             </span>
           </div>
+        </div>
 
-          <div className="space-y-2 pt-1">
-            <button
-              type="button"
-              disabled={loading || !intent}
-              onClick={() => void processPayment('succeed')}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 min-h-[48px] text-sm font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
-            >
-              {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-              Verify &amp; Pay {formatINR(order.totalAmount)}
-            </button>
-            <button
-              type="button"
-              disabled={loading || !intent}
-              onClick={() => void processPayment('fail')}
-              className="w-full px-4 min-h-[40px] text-xs font-semibold text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
-            >
-              Test Declined Transaction
-            </button>
-          </div>
+        <div className="px-4 sm:px-6 py-3.5 bg-white border-t border-slate-200 space-y-2 shrink-0 pb-safe">
+          <button
+            type="button"
+            disabled={loading || !intent}
+            onClick={() => void processPayment('succeed')}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 min-h-[48px] text-sm font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl transition-colors cursor-pointer disabled:opacity-50 shadow-xs"
+          >
+            {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+            Verify &amp; Pay {formatINR(order.totalAmount)}
+          </button>
+          <button
+            type="button"
+            disabled={loading || !intent}
+            onClick={() => void processPayment('fail')}
+            className="w-full px-4 min-h-[40px] text-xs font-semibold text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+          >
+            Test Declined Transaction
+          </button>
         </div>
       </div>
     </div>

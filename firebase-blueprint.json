@@ -53,6 +53,9 @@
         "imageUrl": { "type": "string", "maxLength": 200000 },
         "isOpen": { "type": "boolean" },
         "deliveryRadiusKm": { "type": "number" },
+        "deliveryFee": { "type": "number" },
+        "estimatedDeliveryMins": { "type": "integer" },
+        "isActive": { "type": "boolean" },
         "ratingAvg": { "type": "number" },
         "reviewCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -60,9 +63,49 @@
       },
       "required": ["id", "ownerId", "shopName", "category", "address", "neighborhood", "lat", "lng", "isOpen", "createdAt", "updatedAt"]
     },
+    "CatalogueItem": {
+      "title": "CatalogueItem",
+      "description": "Central Mohalla Mart master product definition managed strictly by administrators.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 160, "pattern": "^[a-z0-9\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "subcategory": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 30 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "imageUrl": { "type": "string", "maxLength": 2000 },
+        "keywords": { "type": "array", "description": "Search keywords for deterministic matching." },
+        "isActive": { "type": "boolean" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "slug", "name", "category", "subcategory", "unit", "description", "imageUrl", "isActive", "createdBy", "createdAt", "updatedAt"]
+    },
+    "VendorProduct": {
+      "title": "VendorProduct",
+      "description": "Vendor-specific price, stock, and availability offer linked to a master CatalogueItem.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "catalogueId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorOwnerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "vendorName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "price": { "type": "number" },
+        "stock": { "type": "integer" },
+        "isAvailable": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "catalogueId", "vendorId", "vendorOwnerId", "vendorName", "price", "stock", "isAvailable", "createdAt", "updatedAt"]
+    },
     "Product": {
       "title": "Product",
-      "description": "Item sold by a local vendor in Mohalla Mart.",
+      "description": "Legacy vendor product record preserved for backwards compatibility.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -70,6 +113,8 @@
         "vendorOwnerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "vendorName": { "type": "string", "maxLength": 100 },
         "name": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "brand": { "type": "string", "maxLength": 80 },
+        "keywords": { "type": "array", "description": "Optional search keywords for product matching." },
         "description": { "type": "string", "maxLength": 1500 },
         "category": { "type": "string", "minLength": 2, "maxLength": 60 },
         "price": { "type": "number" },
@@ -182,13 +227,14 @@
     },
     "Review": {
       "title": "Review",
-      "description": "Customer rating and review for a vendor or product.",
+      "description": "Customer rating and review for a delivered order, vendor, or catalogue product.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "orderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "vendorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "productId": { "type": "string", "maxLength": 128 },
+        "catalogueId": { "type": "string", "maxLength": 128 },
         "customerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "rating": { "type": "integer" },
@@ -227,9 +273,17 @@
       "schema": { "$ref": "#/entities/Vendor" },
       "description": "Local shop profiles."
     },
+    "/catalogue/{catalogueId}": {
+      "schema": { "$ref": "#/entities/CatalogueItem" },
+      "description": "Centralized Mohalla Mart master product catalogue managed only by admins."
+    },
+    "/vendorProducts/{offerId}": {
+      "schema": { "$ref": "#/entities/VendorProduct" },
+      "description": "Vendor-specific pricing, stock, and availability linked to master catalogue items."
+    },
     "/products/{productId}": {
       "schema": { "$ref": "#/entities/Product" },
-      "description": "Marketplace product catalog."
+      "description": "Legacy marketplace product listings."
     },
     "/carts/{userId}": {
       "schema": { "$ref": "#/entities/Cart" },
@@ -249,7 +303,7 @@
     },
     "/reviews/{reviewId}": {
       "schema": { "$ref": "#/entities/Review" },
-      "description": "Customer reviews for vendors and products."
+      "description": "Customer reviews for delivered orders, vendors, and products."
     },
     "/notifications/{notificationId}": {
       "schema": { "$ref": "#/entities/Notification" },

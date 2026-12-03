@@ -14,6 +14,8 @@ import {
   Save,
   IndianRupee,
   Clock,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { doc, serverTimestamp, updateDoc, writeBatch } from 'firebase/firestore';
 import { type User } from 'firebase/auth';
@@ -57,6 +59,7 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
   const [updatingId, setUpdatingId] = useState<string | null>(null);
   const [savingNoteId, setSavingNoteId] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [routeMapOpenMap, setRouteMapOpenMap] = useState<Record<string, boolean>>({});
 
   const orderMap = useMemo(() => {
     const map: Record<string, Order> = {};
@@ -234,9 +237,9 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-8 space-y-4 sm:space-y-6">
       {/* Rider Workspace Header Card */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xs">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-2xs">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5 min-w-0">
             <div className="w-12 h-12 rounded-xl bg-emerald-50 border border-emerald-200 text-[#0C831F] flex items-center justify-center shrink-0">
@@ -268,11 +271,11 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full lg:w-auto">
             <button
               type="button"
               onClick={() => void toggleAvailability()}
-              className={`px-4 min-h-[42px] text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
+              className={`w-full sm:w-auto px-4 min-h-[46px] sm:min-h-[42px] text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
                 profile.isAvailableForDelivery
                   ? 'bg-[#0C831F] border-[#0C831F] text-white hover:bg-emerald-800'
                   : 'bg-slate-100 border-slate-200 text-slate-700 hover:bg-slate-200'
@@ -283,11 +286,11 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
                 : 'Offline · Tap to Go Online'}
             </button>
 
-            <div className="flex items-center gap-1 p-1 bg-[#F7F9F8] border border-slate-200 rounded-xl">
+            <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-[#F7F9F8] border border-slate-200 rounded-xl w-full sm:w-auto">
               <button
                 type="button"
                 onClick={() => setTab('active')}
-                className={`px-3.5 min-h-[36px] text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
+                className={`px-3.5 min-h-[40px] sm:min-h-[36px] text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
                   tab === 'active'
                     ? 'bg-white text-slate-900 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -298,7 +301,7 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
               <button
                 type="button"
                 onClick={() => setTab('history')}
-                className={`px-3.5 min-h-[36px] text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
+                className={`px-3.5 min-h-[40px] sm:min-h-[36px] text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
                   tab === 'history'
                     ? 'bg-white text-slate-900 shadow-2xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -327,46 +330,46 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
         </div>
       )}
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
-        <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">
-              Assigned &amp; Active Orders
+      {/* KPI Strip (compact 2+1 layout on phones so active jobs fit cleanly) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-4">
+        <div className="p-3.5 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500">
+              Assigned Orders
             </span>
-            <span className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
-              <Clock className="w-4 h-4" />
+            <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+              <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </span>
           </div>
-          <div className="font-mono text-2xl font-bold text-slate-900 mt-2 tabular-nums">
+          <div className="font-mono text-xl sm:text-2xl font-bold text-slate-900 mt-1.5 sm:mt-2 tabular-nums">
             {activeDeliveries.length}
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">
-              Completed Deliveries
+        <div className="p-3.5 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500">
+              Completed
             </span>
-            <span className="w-8 h-8 rounded-lg bg-emerald-50 text-[#0C831F] flex items-center justify-center">
-              <CheckCircle2 className="w-4 h-4" />
+            <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-emerald-50 text-[#0C831F] flex items-center justify-center shrink-0">
+              <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </span>
           </div>
-          <div className="font-mono text-2xl font-bold text-slate-900 mt-2 tabular-nums">
+          <div className="font-mono text-xl sm:text-2xl font-bold text-slate-900 mt-1.5 sm:mt-2 tabular-nums">
             {completedDeliveries.length}
           </div>
         </div>
 
-        <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-500">
+        <div className="col-span-2 sm:col-span-1 p-3.5 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs flex sm:block items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] sm:text-xs font-medium text-slate-500">
               Total Payout Earnings
             </span>
-            <span className="w-8 h-8 rounded-lg bg-emerald-50 text-[#0C831F] flex items-center justify-center">
+            <span className="hidden sm:flex w-8 h-8 rounded-lg bg-emerald-50 text-[#0C831F] items-center justify-center">
               <IndianRupee className="w-4 h-4" />
             </span>
           </div>
-          <div className="font-mono text-2xl font-bold text-[#0C831F] mt-2 tabular-nums">
+          <div className="font-mono text-xl sm:text-2xl font-bold text-[#0C831F] sm:mt-2 tabular-nums">
             {formatINR(totalEarnings)}
           </div>
         </div>
@@ -481,29 +484,39 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
                       </div>
                     </div>
 
-                    {/* 5-step Delivery Progress Indicator */}
-                    <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
-                      {DELIVERY_STEPS.map((st, idx) => {
-                        const done = stepIdx >= idx;
-                        return (
-                          <div key={st.key} className="space-y-1">
-                            <div
-                              className={`h-1.5 rounded-full ${
-                                done ? 'bg-[#0C831F]' : 'bg-slate-200'
-                              }`}
-                            />
-                            <div
-                              className={`text-[10px] sm:text-[11px] truncate ${
-                                done
-                                  ? 'font-semibold text-[#0C831F]'
-                                  : 'text-slate-400'
-                              }`}
-                            >
-                              {st.label}
+                    {/* 5-step Delivery Progress Indicator (compact readout on narrow phones, full labels on sm+) */}
+                    <div className="space-y-1.5">
+                      <div className="grid grid-cols-5 gap-1.5 sm:gap-2">
+                        {DELIVERY_STEPS.map((st, idx) => {
+                          const done = stepIdx >= idx;
+                          return (
+                            <div key={st.key} className="space-y-1">
+                              <div
+                                className={`h-2 sm:h-1.5 rounded-full ${
+                                  done ? 'bg-[#0C831F]' : 'bg-slate-200'
+                                }`}
+                              />
+                              <div
+                                className={`hidden sm:block text-[11px] truncate ${
+                                  done
+                                    ? 'font-semibold text-[#0C831F]'
+                                    : 'text-slate-400'
+                                }`}
+                              >
+                                {st.label}
+                              </div>
                             </div>
-                          </div>
-                        );
-                      })}
+                          );
+                        })}
+                      </div>
+                      <div className="sm:hidden flex items-center justify-between text-[11px] text-slate-500 tabular-nums">
+                        <span className="font-semibold text-[#0C831F]">
+                          {DELIVERY_STEPS[Math.max(0, stepIdx)]?.label || 'Assigned'}
+                        </span>
+                        <span>
+                          Step {Math.max(1, stepIdx + 1)} of {DELIVERY_STEPS.length}
+                        </span>
+                      </div>
                     </div>
 
                     {/* Pickup & Customer Dropoff Locations */}
@@ -543,7 +556,7 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
                           return safeTel ? (
                             <a
                               href={`tel:${safeTel}`}
-                              className="inline-flex items-center gap-1.5 text-[#0C831F] font-semibold hover:underline pt-1 min-h-[32px]"
+                              className="inline-flex items-center gap-1.5 text-[#0C831F] font-semibold hover:underline pt-1 min-h-[44px]"
                             >
                               <Phone className="w-3.5 h-3.5" />
                               {d.customerPhone}
@@ -597,15 +610,41 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
                       </div>
                     )}
 
-                    {/* Route Map */}
-                    <DeliveryRouteMap
-                      pickupLat={d.vendorLat}
-                      pickupLng={d.vendorLng}
-                      pickupLabel={d.vendorName}
-                      dropoffLat={d.customerLat}
-                      dropoffLng={d.customerLng}
-                      dropoffLabel={d.customerAddress}
-                    />
+                    {/* Route Map (Collapsible on phones so action buttons remain immediately reachable) */}
+                    <div className="space-y-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setRouteMapOpenMap((prev) => ({
+                            ...prev,
+                            [d.id]: !prev[d.id],
+                          }))
+                        }
+                        className="sm:hidden w-full min-h-[42px] px-3.5 rounded-xl bg-[#F7F9F8] border border-slate-200 flex items-center justify-between text-xs font-semibold text-slate-800 cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-2">
+                          <Navigation className="w-3.5 h-3.5 text-[#0C831F]" />
+                          <span>
+                            {routeMapOpenMap[d.id] ? 'Hide Route Map' : 'Show Route Map'}
+                          </span>
+                        </span>
+                        {routeMapOpenMap[d.id] ? (
+                          <ChevronUp className="w-4 h-4 text-slate-500" />
+                        ) : (
+                          <ChevronDown className="w-4 h-4 text-slate-500" />
+                        )}
+                      </button>
+                      <div className={routeMapOpenMap[d.id] ? 'block' : 'hidden sm:block'}>
+                        <DeliveryRouteMap
+                          pickupLat={d.vendorLat}
+                          pickupLng={d.vendorLng}
+                          pickupLabel={d.vendorName}
+                          dropoffLat={d.customerLat}
+                          dropoffLng={d.customerLng}
+                          dropoffLabel={d.customerAddress}
+                        />
+                      </div>
+                    </div>
 
                     {/* Delivery Notes + Action Bar */}
                     <div className="pt-3 border-t border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -621,13 +660,13 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
                             }))
                           }
                           placeholder="Add pickup or dropoff note (e.g. Left at gate)..."
-                          className="flex-1 px-3.5 min-h-[42px] text-xs border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                          className="flex-1 px-3.5 min-h-[44px] text-xs sm:text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
                         />
                         <button
                           type="button"
                           disabled={savingNoteId === d.id}
                           onClick={() => void handleSaveNote(d)}
-                          className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[42px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer disabled:opacity-50 shrink-0"
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 min-h-[44px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer disabled:opacity-50 shrink-0"
                         >
                           <Save className="w-3.5 h-3.5" />
                           {savingNoteId === d.id ? 'Saving...' : 'Save Note'}
@@ -640,7 +679,7 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
                             type="button"
                             disabled={updatingId === d.id}
                             onClick={() => void advanceStatus(d, 'accepted')}
-                            className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 px-5 min-h-[44px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50 shadow-2xs"
+                            className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 px-5 min-h-[48px] sm:min-h-[44px] text-xs sm:text-sm font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50 shadow-2xs"
                           >
                             <CheckCircle2 className="w-4 h-4" />
                             {updatingId === d.id
@@ -653,7 +692,7 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
                             type="button"
                             disabled={updatingId === d.id}
                             onClick={() => void advanceStatus(d, 'picked_up')}
-                            className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 px-5 min-h-[44px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50 shadow-2xs"
+                            className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 px-5 min-h-[48px] sm:min-h-[44px] text-xs sm:text-sm font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50 shadow-2xs"
                           >
                             <PackageCheck className="w-4 h-4" />
                             {updatingId === d.id
@@ -668,7 +707,7 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
                             onClick={() =>
                               void advanceStatus(d, 'out_for_delivery')
                             }
-                            className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 px-5 min-h-[44px] text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl cursor-pointer disabled:opacity-50 shadow-2xs"
+                            className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 px-5 min-h-[48px] sm:min-h-[44px] text-xs sm:text-sm font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-xl cursor-pointer disabled:opacity-50 shadow-2xs"
                           >
                             <Navigation className="w-4 h-4" />
                             {updatingId === d.id
@@ -681,7 +720,7 @@ export const DeliveryDashboard: React.FC<DeliveryDashboardProps> = ({
                             type="button"
                             disabled={updatingId === d.id}
                             onClick={() => void advanceStatus(d, 'delivered')}
-                            className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 px-5 min-h-[44px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50 shadow-2xs"
+                            className="w-full md:w-auto inline-flex items-center justify-center gap-1.5 px-5 min-h-[48px] sm:min-h-[44px] text-xs sm:text-sm font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50 shadow-2xs"
                           >
                             <CheckCircle2 className="w-4 h-4" />
                             {updatingId === d.id

@@ -15,20 +15,15 @@ import {
   LogOut,
   ShoppingBag,
   UserCheck,
-  BookOpen,
-  Menu,
   X,
   ShieldAlert,
-  Home,
-  Store,
-  Package,
   Sparkles,
-  LayoutDashboard,
   MapPin,
   Search,
   ChevronDown,
   LayoutGrid,
   Heart,
+  Package,
   User as UserIcon,
   Loader2,
 } from 'lucide-react';
@@ -41,11 +36,14 @@ import {
   testConnection,
 } from './lib/firebase';
 import { DEFAULT_CENTER, formatINR } from './lib/geo';
+import { MASTER_CATALOGUE_SEED } from './data/masterCatalogue';
+import { seedMasterCatalogueIfEmpty } from './lib/seedCatalogue';
 import { seedInitialMarketplaceIfEmpty } from './lib/seedMarketplace';
 import {
   MARKET_CATEGORIES,
   type AppNotification,
   type CartItem,
+  type CatalogueItem,
   type Delivery,
   type Order,
   type Product,
@@ -53,6 +51,7 @@ import {
   type UserPrivateInfo,
   type UserProfile,
   type UserRole,
+  type VendorProduct,
   type VendorShop,
 } from './types/marketplace';
 import { LOCAL_CATEGORIES } from './data/shops';
@@ -60,6 +59,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { MapsProvider } from './components/MapsView';
 import { MohallaMartLogo } from './components/MohallaMartLogo';
 import { AuthOnboardingModal } from './components/AuthOnboardingModal';
+import { AdminCatalogueModal } from './components/AdminCatalogueModal';
 import { CustomerMarketplace } from './components/CustomerMarketplace';
 import { VendorDashboard } from './components/VendorDashboard';
 import { DeliveryDashboard } from './components/DeliveryDashboard';
@@ -71,6 +71,11 @@ import { CartProvider, useCart } from './context/CartContext';
 import { LocalMarketplaceSection } from './components/marketplace/LocalMarketplaceSection';
 import { CartBar } from './components/marketplace/CartBar';
 import { CartSheet } from './components/marketplace/CartSheet';
+import {
+  MobileBottomNav,
+  type CustomerMobileTab,
+} from './components/marketplace/MobileBottomNav';
+import { AccountSheet } from './components/marketplace/AccountSheet';
 
 import {
   clearPendingPortalRole,
@@ -120,10 +125,15 @@ function AppShell() {
 
   // Public marketplace catalog
   const [vendors, setVendors] = useState<VendorShop[]>([]);
+  const [catalogueItems, setCatalogueItems] = useState<CatalogueItem[]>([]);
+  const [adminCatalogueItems, setAdminCatalogueItems] = useState<CatalogueItem[]>([]);
+  const [vendorProducts, setVendorProducts] = useState<VendorProduct[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [vendorsLoaded, setVendorsLoaded] = useState(false);
+  const [catalogueLoaded, setCatalogueLoaded] = useState(false);
   const [productsLoaded, setProductsLoaded] = useState(false);
+  const autoCatalogueSeedRef = useRef(false);
   const autoSeedAttemptedRef = useRef(false);
 
   // User-scoped operational state
@@ -137,12 +147,13 @@ function AppShell() {
 
   // UI navigation & drawer states
   const [customerSection, setCustomerSection] = useState<
-    'discover' | 'local_market' | 'shops' | 'orders'
+    'discover' | 'categories' | 'local_market' | 'shops' | 'orders'
   >('discover');
   const [selectedVendorId, setSelectedVendorId] = useState<string | null>(null);
   const [selectedLocalShopId, setSelectedLocalShopId] = useState<string | null>(null);
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [accountSheetOpen, setAccountSheetOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [adminCatalogueOpen, setAdminCatalogueOpen] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
   const [aiDrawerOpen, setAiDrawerOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
@@ -156,7 +167,7 @@ function AppShell() {
     DEFAULT_CENTER.neighborhood
   );
   const [openLocationTick, setOpenLocationTick] = useState(0);
-  const [aiSearchTick, setAiSearchTick] = useState(0);
+  const [searchSubmitTick, setSearchSubmitTick] = useState(0);
 
   const {
     totalItems: localCartCount,
@@ -213,6 +224,11 @@ function AppShell() {
     return () => unsub();
   }, []);
 
+  const isAdminUser = Boolean(
+    firebaseUser?.emailVerified &&
+      firebaseUser?.email?.toLowerCase() === 'goeludayan@gmail.com'
+  );
+
   // Public catalog listeners (query constraints match Firestore list rules)
   useEffect(() => {
     const unsubVendors = onSnapshot(
@@ -227,6 +243,33 @@ function AppShell() {
         setVendorsLoaded(true);
       },
       (err) => handleFirestoreError(err, OperationType.LIST, 'vendors')
+    );
+
+    const unsubCatalogue = onSnapshot(
+      query(collection(db, 'catalogue'), where('isActive', '==', true)),
+      (snap) => {
+        setCatalogueItems(
+          snap.docs.map((d) => {
+            const data = d.data() as CatalogueItem;
+            return { ...data, id: data.id || d.id };
+          })
+        );
+        setCatalogueLoaded(true);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'catalogue')
+    );
+
+    const unsubVendorProducts = onSnapshot(
+      query(collection(db, 'vendorProducts'), where('price', '>', 0)),
+      (snap) => {
+        setVendorProducts(
+          snap.docs.map((d) => {
+            const data = d.data() as VendorProduct;
+            return { ...data, id: data.id || d.id };
+          })
+        );
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'vendorProducts')
     );
 
     const unsubProducts = onSnapshot(
@@ -253,19 +296,61 @@ function AppShell() {
 
     return () => {
       unsubVendors();
+      unsubCatalogue();
+      unsubVendorProducts();
       unsubProducts();
       unsubReviews();
     };
   }, []);
 
-  // Automatically populate starter shops and products once when admin signs in and Firestore is empty
+  // Admin listener for full catalogue (including inactive items) + auto-seed Master Catalogue if empty
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !isAdminUser) {
+      setAdminCatalogueItems([]);
+      return;
+    }
+
+    const unsubAdminCatalogue = onSnapshot(
+      collection(db, 'catalogue'),
+      (snap) => {
+        const list = snap.docs.map((d) => {
+          const data = d.data() as CatalogueItem;
+          return { ...data, id: data.id || d.id };
+        });
+        setAdminCatalogueItems(list);
+        if (list.length < MASTER_CATALOGUE_SEED.length && !autoCatalogueSeedRef.current) {
+          autoCatalogueSeedRef.current = true;
+          void seedMasterCatalogueIfEmpty(firebaseUser.uid)
+            .then((res) => {
+              if (res.addedCount > 0) {
+                setRoleAccessBanner(
+                  `Synced ${res.addedCount} curated products into the central Mohalla Mart Master Catalogue (${res.totalCatalogueCount} total).`
+                );
+              }
+            })
+            .catch((err) => {
+              console.error('Auto-seeding master catalogue failed:', err);
+              setRoleAccessBanner(
+                `Unable to auto-sync Master Catalogue: ${err instanceof Error ? err.message : 'Check admin permissions.'}`
+              );
+            });
+        }
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'catalogue')
+    );
+
+    return () => unsubAdminCatalogue();
+  }, [authReady, firebaseUser, isAdminUser]);
+
+  // Automatically populate starter shops and multi-vendor offers once Master Catalogue is ready and vendors are empty
   useEffect(() => {
     if (
       autoSeedAttemptedRef.current ||
       !authReady ||
       !firebaseUser ||
-      !firebaseUser.emailVerified ||
-      firebaseUser.email?.toLowerCase() !== 'goeludayan@gmail.com' ||
+      !isAdminUser ||
+      !catalogueLoaded ||
+      catalogueItems.length === 0 ||
       !vendorsLoaded ||
       !productsLoaded ||
       vendors.length > 0 ||
@@ -322,6 +407,9 @@ function AppShell() {
   }, [
     authReady,
     firebaseUser,
+    isAdminUser,
+    catalogueLoaded,
+    catalogueItems.length,
     profile?.lat,
     profile?.lng,
     profile?.neighborhood,
@@ -608,6 +696,18 @@ function AppShell() {
     [vendors, firebaseUser]
   );
 
+  const myVendorOffers = useMemo(
+    () =>
+      firebaseUser
+        ? vendorProducts.filter(
+            (vp) =>
+              vp.vendorOwnerId === firebaseUser.uid ||
+              (myVendor !== null && vp.vendorId === myVendor.id)
+          )
+        : [],
+    [vendorProducts, firebaseUser, myVendor]
+  );
+
   const myProducts = useMemo(
     () =>
       firebaseUser
@@ -628,15 +728,19 @@ function AppShell() {
   const cartSubtotal = useMemo(() => {
     const priceById: Record<string, number> = {};
     for (const p of products) priceById[p.id] = p.price;
+    for (const vp of vendorProducts) priceById[vp.id] = vp.price;
     return (
       Math.round(
         cartItems.reduce(
-          (sum, i) => sum + (priceById[i.productId] ?? i.price) * i.quantity,
+          (sum, i) =>
+            sum +
+            (priceById[i.vendorProductId || i.productId] ?? i.price) *
+              i.quantity,
           0
         ) * 100
       ) / 100
     );
-  }, [cartItems, products]);
+  }, [cartItems, products, vendorProducts]);
 
   const unreadNotifCount = useMemo(
     () => notifications.filter((n) => !n.isRead).length,
@@ -674,7 +778,7 @@ function AppShell() {
     intendedRoleRef.current = null;
     setIntendedRole(null);
     clearPendingPortalRole();
-    setMobileMenuOpen(false);
+    setAccountSheetOpen(false);
     setCartOpen(false);
     setAiDrawerOpen(false);
     setPaymentOrder(null);
@@ -714,10 +818,18 @@ function AppShell() {
   };
 
   const navCategories =
-    products.length === 0 ? LOCAL_CATEGORIES : MARKET_CATEGORIES;
+    catalogueItems.length === 0 && products.length === 0
+      ? LOCAL_CATEGORIES
+      : MARKET_CATEGORIES;
 
   return (
-    <div className="min-h-screen flex flex-col bg-white text-[var(--foreground)] pb-16 md:pb-0">
+    <div
+      className={`min-h-screen flex flex-col bg-white text-[var(--foreground)] ${
+        activeDashboardRole === 'customer' && combinedCartCount > 0
+          ? 'pb-[128px]'
+          : 'pb-[70px]'
+      } md:pb-0`}
+    >
       {gmpQuotaExceeded && (
         <div className="bg-[var(--accent)] border-b border-[var(--border)] text-[var(--forest)] px-4 py-2 text-xs md:text-sm text-center sticky top-0 z-50">
           <span>
@@ -735,30 +847,35 @@ function AppShell() {
         </div>
       )}
 
-      {/* Reference-Matched Sticky Header */}
-      <header className="sticky top-0 z-30 bg-white border-b border-[var(--border)]">
-        <div className="page-width py-2.5 lg:py-0 lg:h-[88px] flex flex-wrap lg:flex-nowrap items-center gap-3 sm:gap-5 lg:gap-7">
+      {/* Sticky Header (Single-row 54px on mobile, two-tier on desktop) */}
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-[var(--border)]">
+        <div className="page-width h-[54px] md:h-[72px] lg:h-[84px] flex items-center gap-2 sm:gap-4 lg:gap-7">
           {/* Brand Logo */}
           <button
             type="button"
             onClick={() => {
               setSelectedVendorId(null);
               setSelectedLocalShopId(null);
-              setMobileMenuOpen(false);
+              setAccountSheetOpen(false);
               if (activeDashboardRole === 'customer') {
                 setCustomerSection('discover');
                 setHeaderCategory('All');
               }
             }}
-            className="cursor-pointer whitespace-nowrap shrink-0"
+            className="cursor-pointer whitespace-nowrap shrink-0 min-h-[44px] inline-flex items-center"
           >
-            <MohallaMartLogo />
+            <span className="sm:hidden">
+              <MohallaMartLogo size="sm" />
+            </span>
+            <span className="hidden sm:inline-flex">
+              <MohallaMartLogo />
+            </span>
           </button>
 
           {activeDashboardRole === 'customer' ? (
             <>
               {/* Location Selector */}
-              <div className="lg:border-l lg:border-[var(--border)] lg:pl-6 min-w-0 lg:min-w-[185px] ml-auto lg:ml-0">
+              <div className="lg:border-l lg:border-[var(--border)] lg:pl-6 min-w-0 lg:min-w-[185px]">
                 <button
                   type="button"
                   onClick={() => {
@@ -766,14 +883,14 @@ function AppShell() {
                     setCustomerSection('discover');
                     setOpenLocationTick((n) => n + 1);
                   }}
-                  className="inline-flex items-center gap-2 text-left cursor-pointer group max-w-[170px] sm:max-w-[230px]"
+                  className="min-h-[44px] inline-flex items-center gap-1.5 sm:gap-2 text-left cursor-pointer group max-w-[132px] sm:max-w-[230px] px-1"
                 >
                   <MapPin className="w-4 h-4 text-[var(--primary)] shrink-0" />
                   <div className="min-w-0">
-                    <div className="text-[9px] sm:text-[10px] font-normal text-[var(--muted-foreground)] leading-none mb-1">
+                    <div className="text-[9px] sm:text-[10px] font-normal text-[var(--muted-foreground)] leading-none mb-0.5 sm:mb-1">
                       Delivering to
                     </div>
-                    <div className="text-[11px] sm:text-xs font-semibold text-[var(--forest)] truncate flex items-center gap-1 group-hover:text-[var(--primary)]">
+                    <div className="text-[11px] sm:text-xs font-semibold text-[var(--forest)] truncate flex items-center gap-0.5 sm:gap-1 group-hover:text-[var(--primary)]">
                       <span className="truncate">
                         {headerNeighborhood.split(',')[0]}
                       </span>
@@ -783,20 +900,23 @@ function AppShell() {
                 </button>
               </div>
 
-              {/* Integrated Search Bar */}
+              {/* Integrated Desktop Product Search Bar (Mobile uses full-screen SearchOverlay trigger) */}
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   setSelectedVendorId(null);
+                  setSelectedLocalShopId(null);
                   if (customerSection !== 'discover') {
                     setCustomerSection('discover');
                   }
-                  setAiSearchTick((n) => n + 1);
-                  document
-                    .getElementById('discover-products-section')
-                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  setSearchSubmitTick((n) => n + 1);
+                  setTimeout(() => {
+                    document
+                      .getElementById('discover-products-section')
+                      ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }, 40);
                 }}
-                className="order-4 lg:order-none basis-full lg:basis-auto flex-1 min-w-0 h-[43px] lg:h-[46px] bg-[var(--muted)] border border-[var(--border)] focus-within:border-[var(--primary)] focus-within:bg-white rounded-[8px] px-3.5 flex items-center gap-2.5 transition-colors"
+                className="hidden md:flex flex-1 min-w-0 h-[44px] lg:h-[46px] bg-[var(--muted)] border border-[var(--border)] focus-within:border-[var(--primary)] focus-within:bg-white rounded-[8px] px-3.5 items-center gap-2 transition-colors"
               >
                 <Search className="w-4 h-4 text-[var(--muted-foreground)] shrink-0" />
                 <input
@@ -804,31 +924,36 @@ function AppShell() {
                   aria-label="Search products"
                   value={headerSearchQuery}
                   onChange={(e) => {
-                    setHeaderSearchQuery(e.target.value);
-                    if (customerSection !== 'discover') {
-                      setCustomerSection('discover');
+                    const nextVal = e.target.value;
+                    setHeaderSearchQuery(nextVal);
+                    if (nextVal.trim()) {
+                      if (selectedVendorId) setSelectedVendorId(null);
+                      if (selectedLocalShopId) setSelectedLocalShopId(null);
+                      if (customerSection !== 'discover') {
+                        setCustomerSection('discover');
+                      }
                     }
                   }}
-                  placeholder='Search for “milk”, “bread”, “vegetables”...'
-                  className="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none text-xs sm:text-[13px] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]"
+                  placeholder='Search “apple”, “milk”, “amul butter”, “rice”, “atta”...'
+                  className="flex-1 min-w-0 bg-transparent border-0 outline-none focus:outline-none text-sm lg:text-[13px] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)]"
                 />
                 {headerSearchQuery && (
                   <button
                     type="button"
                     onClick={() => setHeaderSearchQuery('')}
                     aria-label="Clear search"
-                    className="p-1 text-[var(--muted-foreground)] hover:text-[var(--forest)] cursor-pointer shrink-0"
+                    className="min-w-[34px] min-h-[34px] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--forest)] cursor-pointer shrink-0 rounded-[6px]"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
                 )}
-                {headerSearchQuery.trim() && products.length > 0 && (
+                {headerSearchQuery.trim() && (
                   <button
                     type="submit"
-                    className="hidden sm:inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] bg-[var(--secondary)] text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
+                    className="inline-flex items-center gap-1 px-2.5 sm:px-3 min-h-[32px] rounded-[7px] bg-[var(--primary)] text-white hover:bg-[var(--forest)] text-[11px] font-semibold transition-colors cursor-pointer shrink-0"
                   >
-                    <Sparkles className="w-3 h-3" />
-                    <span>AI Search</span>
+                    <Search className="w-3 h-3" />
+                    <span>Search</span>
                   </button>
                 )}
               </form>
@@ -903,6 +1028,16 @@ function AppShell() {
                 >
                   Testing Guide
                 </button>
+                {isAdminUser && (
+                  <button
+                    type="button"
+                    onClick={() => setAdminCatalogueOpen(true)}
+                    className="inline-flex items-center gap-1.5 text-[var(--primary)] hover:text-[var(--forest)] font-semibold transition-colors cursor-pointer"
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    <span>Master Catalogue ({adminCatalogueItems.length})</span>
+                  </button>
+                )}
               </nav>
 
               <div className="hidden md:flex items-center gap-2 ml-auto">
@@ -918,26 +1053,58 @@ function AppShell() {
             </>
           )}
 
-          {/* Mobile Menu Toggle */}
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen((v) => !v)}
-            className="md:hidden min-h-[40px] min-w-[40px] flex items-center justify-center text-[var(--forest)] hover:bg-[var(--muted)] rounded-[8px] cursor-pointer"
-            aria-label="Toggle navigation menu"
-          >
-            {mobileMenuOpen ? (
-              <X className="w-5 h-5" />
+          {/* Mobile Compact Actions (Cart + Account, 44px touch targets) */}
+          <div className="md:hidden flex items-center gap-0.5 ml-auto shrink-0">
+            {activeDashboardRole === 'customer' ? (
+              <button
+                type="button"
+                onClick={handleOpenUnifiedCart}
+                className="relative min-h-[44px] min-w-[44px] flex items-center justify-center text-[var(--forest)] hover:bg-[var(--muted)] rounded-xl cursor-pointer tabular-nums"
+                aria-label="Open cart"
+              >
+                <ShoppingBag className="w-5 h-5" />
+                {combinedCartCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--primary)] text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                    {combinedCartCount}
+                  </span>
+                )}
+              </button>
             ) : (
-              <Menu className="w-5 h-5" />
+              <button
+                type="button"
+                onClick={() => setNotifOpen(true)}
+                className="relative min-h-[44px] min-w-[44px] flex items-center justify-center text-[var(--forest)] hover:bg-[var(--muted)] rounded-xl cursor-pointer tabular-nums"
+                aria-label="Notifications"
+              >
+                <Bell className="w-5 h-5" />
+                {unreadNotifCount > 0 && (
+                  <span className="absolute top-1.5 right-1.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[var(--primary)] text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                    {unreadNotifCount}
+                  </span>
+                )}
+              </button>
             )}
-          </button>
+
+            <button
+              type="button"
+              onClick={() => setAccountSheetOpen(true)}
+              className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[var(--forest)] hover:bg-[var(--muted)] rounded-xl cursor-pointer"
+              aria-label={firebaseUser ? 'Open account sheet' : 'Sign in or menu'}
+            >
+              {firebaseUser ? (
+                <UserCheck className="w-5 h-5 text-[var(--primary)]" />
+              ) : (
+                <UserIcon className="w-5 h-5" />
+              )}
+            </button>
+          </div>
         </div>
 
-        {/* Category & Portal Sub-Navigation Strip (matches reference category-nav) */}
+        {/* Category & Portal Sub-Navigation Strip (hidden on mobile to maximize viewport, preserved on tablet/desktop) */}
         {activeDashboardRole === 'customer' && (
           <nav
             aria-label="Categories"
-            className="page-width h-[44px] sm:h-[48px] flex items-center gap-5 sm:gap-7 overflow-x-auto no-scrollbar border-t border-[var(--border)]/60"
+            className="hidden md:flex page-width h-[46px] sm:h-[48px] items-center gap-5 sm:gap-7 overflow-x-auto no-scrollbar border-t border-[var(--border)]/60"
           >
             <button
               type="button"
@@ -1046,6 +1213,16 @@ function AppShell() {
 
             {firebaseUser && (
               <div className="hidden lg:flex items-center gap-4 ml-auto shrink-0 text-xs">
+                {isAdminUser && (
+                  <button
+                    type="button"
+                    onClick={() => setAdminCatalogueOpen(true)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-50 border border-emerald-200 font-semibold text-[var(--primary)] hover:bg-emerald-100 cursor-pointer"
+                  >
+                    <Package className="w-3.5 h-3.5" />
+                    <span>Master Catalogue</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => setNotifOpen(true)}
@@ -1071,169 +1248,6 @@ function AppShell() {
               </div>
             )}
           </nav>
-        )}
-
-        {/* Collapsible Mobile Menu Drawer */}
-        {mobileMenuOpen && (
-          <div className="md:hidden border-t border-[var(--border)] bg-white px-4 py-4 space-y-3 text-sm shadow-lg">
-            {activeDashboardRole === 'customer' ? (
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedVendorId(null);
-                    setCustomerSection('discover');
-                    setMobileMenuOpen(false);
-                  }}
-                  className="min-h-[44px] px-3 py-2 rounded-[8px] bg-[var(--muted)] text-left font-semibold text-[var(--forest)] hover:bg-[var(--secondary)]"
-                >
-                  Discover
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelectedVendorId(null);
-                    setSelectedLocalShopId(null);
-                    setHeaderCategory('All');
-                    setCustomerSection('shops');
-                    setMobileMenuOpen(false);
-                  }}
-                  className="min-h-[44px] px-3 py-2 rounded-[8px] bg-[var(--secondary)] text-left font-semibold text-[var(--primary)] hover:bg-[var(--mint)]"
-                >
-                  Local Shops
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!firebaseUser) {
-                      openRoleAuth('customer', 'login');
-                    } else {
-                      setSelectedVendorId(null);
-                      setCustomerSection('orders');
-                    }
-                    setMobileMenuOpen(false);
-                  }}
-                  className="min-h-[44px] px-3 py-2 rounded-[8px] bg-[var(--muted)] text-left font-semibold text-[var(--forest)] hover:bg-[var(--secondary)]"
-                >
-                  My Orders
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAiDrawerOpen(true);
-                    setMobileMenuOpen(false);
-                  }}
-                  className="min-h-[44px] px-3 py-2 rounded-[8px] bg-[var(--accent)] text-left font-semibold text-[var(--forest)]"
-                >
-                  AI Assistant
-                </button>
-              </div>
-            ) : (
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setNotifOpen(true);
-                    setMobileMenuOpen(false);
-                  }}
-                  className="min-h-[44px] px-3 py-2 rounded-[8px] bg-[var(--muted)] text-left font-semibold text-[var(--forest)]"
-                >
-                  Alerts ({unreadNotifCount})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setAuthModalOpen(true);
-                    setMobileMenuOpen(false);
-                  }}
-                  className="min-h-[44px] px-3 py-2 rounded-[8px] bg-[var(--muted)] text-left font-semibold text-[var(--forest)]"
-                >
-                  Account
-                </button>
-              </div>
-            )}
-
-            <div className="pt-2 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
-              {!firebaseUser ? (
-                <div className="grid grid-cols-2 gap-2 w-full">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openRoleAuth('customer', 'login');
-                      setMobileMenuOpen(false);
-                    }}
-                    className="min-h-[40px] px-3 py-2 rounded-[8px] bg-[var(--primary)] text-white font-semibold"
-                  >
-                    Customer Login
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openRoleAuth('vendor', 'register');
-                      setMobileMenuOpen(false);
-                    }}
-                    className="min-h-[40px] px-3 py-2 rounded-[8px] bg-[var(--secondary)] border border-[var(--primary)]/30 font-semibold text-[var(--forest)]"
-                  >
-                    Vendor Sign Up
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openRoleAuth('vendor', 'login');
-                      setMobileMenuOpen(false);
-                    }}
-                    className="min-h-[40px] px-3 py-2 rounded-[8px] border border-[var(--border)] font-medium text-[var(--forest)]"
-                  >
-                    Vendor Login
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      openRoleAuth('delivery', 'login');
-                      setMobileMenuOpen(false);
-                    }}
-                    className="min-h-[40px] px-3 py-2 rounded-[8px] border border-[var(--border)] font-medium text-[var(--forest)]"
-                  >
-                    Rider Portal
-                  </button>
-                </div>
-              ) : (
-                <div className="flex items-center justify-between w-full gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthModalOpen(true);
-                      setMobileMenuOpen(false);
-                    }}
-                    className="min-h-[40px] px-3 py-1.5 rounded-[8px] bg-[var(--muted)] font-medium text-[var(--forest)]"
-                  >
-                    {profile?.displayName ||
-                      firebaseUser.displayName ||
-                      firebaseUser.phoneNumber ||
-                      'Account'}{' '}
-                    · Profile
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setGuideOpen(true);
-                      setMobileMenuOpen(false);
-                    }}
-                    className="min-h-[40px] px-3 py-1.5 rounded-[8px] text-[var(--muted-foreground)] underline"
-                  >
-                    Guide
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleLogout()}
-                    className="min-h-[40px] px-3 py-1.5 rounded-[8px] text-red-700 font-semibold"
-                  >
-                    Sign Out
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
         )}
       </header>
 
@@ -1319,6 +1333,8 @@ function AppShell() {
             firebaseUser={firebaseUser}
             profile={profile}
             myVendor={myVendor}
+            catalogueItems={catalogueItems}
+            myVendorOffers={myVendorOffers}
             myProducts={myProducts}
             vendorOrders={vendorOrders}
             availableDrivers={availableDrivers}
@@ -1375,7 +1391,11 @@ function AppShell() {
             profile={profile}
             privateInfo={privateInfo}
             vendors={vendors}
+            catalogueItems={catalogueItems}
+            catalogueLoaded={catalogueLoaded}
+            vendorProducts={vendorProducts}
             products={products}
+            productsLoaded={productsLoaded}
             reviews={reviews}
             orders={customerOrders}
             cartItems={cartItems}
@@ -1385,6 +1405,9 @@ function AppShell() {
             onOpenAuth={() => openRoleAuth('customer', 'register')}
             onOpenVendorPortal={() => openRoleAuth('vendor', 'register')}
             onOpenAiAssistant={() => setAiDrawerOpen(true)}
+            onOpenAdminCatalogue={
+              isAdminUser ? () => setAdminCatalogueOpen(true) : undefined
+            }
             onStartPayment={(ord) => setPaymentOrder(ord)}
             selectedVendorId={selectedVendorId}
             onSelectVendorId={setSelectedVendorId}
@@ -1393,21 +1416,21 @@ function AppShell() {
             externalCategory={headerCategory}
             onCategorySync={setHeaderCategory}
             openLocationTick={openLocationTick}
-            aiSearchTick={aiSearchTick}
+            searchSubmitTick={searchSubmitTick}
             onNeighborhoodSync={setHeaderNeighborhood}
           />
         )}
       </main>
 
-      {/* Reference-Matched Site Footer */}
-      <footer className="bg-[var(--muted)] border-t border-[var(--border)] mt-10 py-8 pb-24 md:pb-8">
-        <div className="page-width flex flex-wrap items-center justify-between gap-6 text-[11px] text-[var(--muted-foreground)]">
+      {/* Site Footer */}
+      <footer className="bg-[var(--muted)] border-t border-[var(--border)] mt-8 py-8">
+        <div className="page-width flex flex-col sm:flex-row sm:flex-wrap items-start sm:items-center justify-between gap-6 text-[11px] text-[var(--muted-foreground)]">
           <div>
             <MohallaMartLogo size="sm" />
-            <p className="mt-3">Your Neighbourhood, Your Marketplace.</p>
+            <p className="mt-2.5">Your Neighbourhood, Your Marketplace.</p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-6 font-medium text-[var(--foreground)]">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-x-6 gap-y-2 font-medium text-[var(--foreground)] w-full sm:w-auto">
             <button
               type="button"
               onClick={() => {
@@ -1416,28 +1439,28 @@ function AppShell() {
                 setHeaderCategory('All');
                 setCustomerSection('shops');
               }}
-              className="hover:text-[var(--primary)] cursor-pointer"
+              className="text-left min-h-[36px] hover:text-[var(--primary)] cursor-pointer"
             >
               Local shops
             </button>
             <button
               type="button"
               onClick={() => openRoleAuth('vendor', 'register')}
-              className="hover:text-[var(--primary)] cursor-pointer"
+              className="text-left min-h-[36px] hover:text-[var(--primary)] cursor-pointer"
             >
               Become a vendor
             </button>
             <button
               type="button"
               onClick={() => openRoleAuth('delivery', 'register')}
-              className="hover:text-[var(--primary)] cursor-pointer"
+              className="text-left min-h-[36px] hover:text-[var(--primary)] cursor-pointer"
             >
               Deliver with us
             </button>
             <button
               type="button"
               onClick={() => setGuideOpen(true)}
-              className="hover:text-[var(--primary)] cursor-pointer"
+              className="text-left min-h-[36px] hover:text-[var(--primary)] cursor-pointer"
             >
               Setup &amp; Role Testing Guide
             </button>
@@ -1452,120 +1475,56 @@ function AppShell() {
         </div>
       </footer>
 
-      {/* Floating AI Shopping Assistant Button (matches reference floating-assistant) */}
+      {/* Desktop Floating AI Shopping Assistant Button (Mobile opens cleanly via AccountSheet & AI Picks) */}
       {activeDashboardRole === 'customer' && (
         <button
           type="button"
           onClick={() => setAiDrawerOpen(true)}
           aria-label="Open shopping assistant"
           title="Mohalla Shopping Assistant"
-          className={`fixed ${
-            localCartCount > 0 ? 'bottom-[138px]' : 'bottom-[80px]'
-          } md:bottom-6 right-4 sm:right-6 w-[47px] h-[47px] sm:w-[54px] sm:h-[54px] rounded-full bg-[var(--primary)] hover:bg-[var(--forest)] text-white mm-float-shadow grid place-items-center z-35 transition-all cursor-pointer`}
+          className="hidden md:grid fixed bottom-6 right-6 w-[54px] h-[54px] rounded-full bg-[var(--primary)] hover:bg-[var(--forest)] text-white mm-float-shadow place-items-center z-35 transition-all cursor-pointer"
         >
-          <Sparkles className="w-5 h-5 sm:w-6 sm:h-6" />
+          <Sparkles className="w-6 h-6" />
         </button>
       )}
 
-      {/* Reference-Matched Mobile Bottom Navigation Bar */}
-      <nav
-        aria-label="Mobile quick navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white border-t border-[var(--border)] h-[66px] pb-safe"
-      >
-        {activeDashboardRole === 'customer' ? (
-          <div className="grid grid-cols-4 h-full">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedVendorId(null);
-                setCustomerSection('discover');
-              }}
-              className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium cursor-pointer ${
-                customerSection === 'discover' && !selectedVendorId
-                  ? 'text-[var(--primary)] font-semibold'
-                  : 'text-[var(--muted-foreground)]'
-              }`}
-            >
-              <Home className="w-5 h-5" />
-              <span>Home</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedVendorId(null);
-                setSelectedLocalShopId(null);
-                setHeaderCategory('All');
-                setCustomerSection('shops');
-              }}
-              className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium cursor-pointer ${
-                customerSection === 'local_market' || customerSection === 'shops'
-                  ? 'text-[var(--primary)] font-semibold'
-                  : 'text-[var(--muted-foreground)]'
-              }`}
-            >
-              <LayoutGrid className="w-5 h-5" />
-              <span>Shops</span>
-            </button>
-            <button
-              type="button"
-              onClick={handleOpenUnifiedCart}
-              className="flex flex-col items-center justify-center gap-1 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--primary)] cursor-pointer tabular-nums"
-            >
-              <ShoppingBag className="w-5 h-5" />
-              <span>Cart{combinedCartCount > 0 ? ` (${combinedCartCount})` : ''}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (!firebaseUser) {
-                  openRoleAuth('customer', 'login');
-                } else {
-                  setAuthModalOpen(true);
-                }
-              }}
-              className="flex flex-col items-center justify-center gap-1 text-[10px] font-medium text-[var(--muted-foreground)] hover:text-[var(--primary)] cursor-pointer"
-            >
-              <UserIcon className="w-5 h-5" />
-              <span>Account</span>
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-4 h-full">
-            <button
-              type="button"
-              onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
-              className="flex flex-col items-center justify-center gap-1 text-[10px] font-semibold text-[var(--primary)] cursor-pointer"
-            >
-              <LayoutDashboard className="w-5 h-5" />
-              <span>Workspace</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setNotifOpen(true)}
-              className="flex flex-col items-center justify-center gap-1 text-[10px] font-medium text-[var(--muted-foreground)] cursor-pointer tabular-nums"
-            >
-              <Bell className="w-5 h-5" />
-              <span>Alerts ({unreadNotifCount})</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setAuthModalOpen(true)}
-              className="flex flex-col items-center justify-center gap-1 text-[10px] font-medium text-[var(--muted-foreground)] cursor-pointer"
-            >
-              <UserCheck className="w-5 h-5" />
-              <span>Account</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setGuideOpen(true)}
-              className="flex flex-col items-center justify-center gap-1 text-[10px] font-medium text-[var(--muted-foreground)] cursor-pointer"
-            >
-              <BookOpen className="w-5 h-5" />
-              <span>Guide</span>
-            </button>
-          </div>
-        )}
-      </nav>
+      {/* Blinkit/Zepto-style Mobile Bottom Navigation Bar */}
+      <MobileBottomNav
+        role={activeDashboardRole}
+        isSignedIn={Boolean(firebaseUser)}
+        activeTab={
+          accountSheetOpen
+            ? 'account'
+            : ((customerSection === 'categories'
+                ? 'categories'
+                : customerSection === 'orders'
+                  ? 'orders'
+                  : 'discover') as CustomerMobileTab)
+        }
+        unreadNotifCount={unreadNotifCount}
+        onSelectCustomerTab={(tab) => {
+          if (tab === 'account') {
+            setAccountSheetOpen(true);
+            return;
+          }
+          setAccountSheetOpen(false);
+          if (tab === 'orders') {
+            if (!firebaseUser) {
+              openRoleAuth('customer', 'login');
+              return;
+            }
+            setSelectedVendorId(null);
+            setCustomerSection('orders');
+            return;
+          }
+          setSelectedVendorId(null);
+          setSelectedLocalShopId(null);
+          setCustomerSection(tab);
+        }}
+        onOpenAlerts={() => setNotifOpen(true)}
+        onOpenAccount={() => setAccountSheetOpen(true)}
+        onOpenGuide={() => setGuideOpen(true)}
+      />
 
       {/* Modals & Drawers */}
       <AuthOnboardingModal
@@ -1622,6 +1581,14 @@ function AppShell() {
             openRoleAuth('customer', 'register');
             return;
           }
+          if (
+            cartItems.length > 0 &&
+            cartItems.some((i) => i.vendorId !== prod.vendorId)
+          ) {
+            setAiDrawerOpen(false);
+            setSelectedVendorId(prod.vendorId);
+            return;
+          }
           const existing = cartItems.find((i) => i.productId === prod.id);
           const next = existing
             ? cartItems.map((i) =>
@@ -1633,6 +1600,7 @@ function AppShell() {
                 ...cartItems,
                 {
                   productId: prod.id,
+                  offerSource: 'products' as const,
                   vendorId: prod.vendorId,
                   vendorOwnerId: prod.vendorOwnerId,
                   vendorName: prod.vendorName,
@@ -1671,9 +1639,42 @@ function AppShell() {
         onClose={() => setGuideOpen(false)}
       />
 
+      <AccountSheet
+        isOpen={accountSheetOpen}
+        onClose={() => setAccountSheetOpen(false)}
+        firebaseUser={firebaseUser}
+        profile={profile}
+        privateInfo={privateInfo}
+        unreadNotifCount={unreadNotifCount}
+        isAdminUser={isAdminUser}
+        onEditProfile={() => setAuthModalOpen(true)}
+        onOpenRoleAuth={openRoleAuth}
+        onOpenAlerts={() => setNotifOpen(true)}
+        onOpenAiAssistant={() => setAiDrawerOpen(true)}
+        onOpenGuide={() => setGuideOpen(true)}
+        onOpenAdminCatalogue={() => setAdminCatalogueOpen(true)}
+        onLogout={handleLogout}
+      />
+
+      {isAdminUser && firebaseUser && (
+        <AdminCatalogueModal
+          open={adminCatalogueOpen}
+          onClose={() => setAdminCatalogueOpen(false)}
+          adminUid={firebaseUser.uid}
+          adminEmail={firebaseUser.email || ''}
+          catalogueItems={
+            adminCatalogueItems.length > 0 ? adminCatalogueItems : catalogueItems
+          }
+        />
+      )}
+
       {activeDashboardRole === 'customer' && (
         <>
-          <CartBar />
+          <CartBar
+            firestoreCount={cartCount}
+            firestoreTotal={cartSubtotal}
+            onOpenFirestoreCart={() => setCartOpen(true)}
+          />
           <CartSheet
             onBrowseShops={() => {
               setSelectedVendorId(null);

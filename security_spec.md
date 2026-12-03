@@ -10,16 +10,20 @@
 7. **Terminal State Locking**: Once an order or delivery reaches a terminal state (`delivered`, `rejected`, `cancelled`), further state transitions are blocked.
 8. **Temporal Integrity**: All `createdAt` and `updatedAt` fields must equal `request.time` on creation/mutation and `createdAt` is immutable.
 
+9. **Centralized Master Catalogue Integrity**: `/catalogue/{catalogueId}` can only be created, edited, published, deactivated, or deleted by verified Mohalla Mart administrators (`isAdmin()`). Customers and vendors can only list active (`isActive == true`) catalogue items.
+10. **Vendor Inventory & Price Isolation**: `/vendorProducts/{offerId}` must reference an active `/catalogue/{catalogueId}` and a `/vendors/{vendorId}` owned by `request.auth.uid`. Vendors can only manage their own shop's offers and cannot modify master catalogue definitions. Customers can only decrement `stock` atomically during verified checkout (`stock < existing.stock`).
+
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Privilege Escalation**: Creating `/users/{uid}` with `role: "admin"` -> `PERMISSION_DENIED`.
 2. **Shadow Field Injection**: Updating `/vendors/{vendorId}` with an extra `isVerified: true` field -> `PERMISSION_DENIED`.
-3. **Cross-Tenant Product Spoofing**: Creating `/products/{id}` referencing another vendor's `vendorId` -> `PERMISSION_DENIED`.
-4. **Fake Payment Bypass**: Updating `/orders/{orderId}` to `paymentStatus: "paid"` without an atomic `/payments/{paymentId}` and 64-char `gatewaySignature` -> `PERMISSION_DENIED`.
-5. **Amount Tampering**: Creating `/payments/{paymentId}` with `amount: 1` when order `totalAmount` is `450` -> `PERMISSION_DENIED`.
-6. **Unauthorized Order Read**: Customer B reading Customer A's `/orders/{orderId}` -> `PERMISSION_DENIED`.
-7. **Delivery Hijacking**: Delivery Partner B updating Delivery Partner A's `/deliveries/{deliveryId}` -> `PERMISSION_DENIED`.
-8. **Terminal State Reversal**: Vendor changing a `delivered` order back to `accepted` -> `PERMISSION_DENIED`.
-9. **ID Poisoning**: Writing to `/products/` with a 500-character invalid ID containing `/` or spaces -> `PERMISSION_DENIED`.
-10. **PII Scraping**: Signed-in User B attempting `get` or `list` on `/users/userA/private/contact` -> `PERMISSION_DENIED`.
-11. **Timestamp Forgery**: Creating `/orders/{orderId}` with a backdated `createdAt` instead of `serverTimestamp()` -> `PERMISSION_DENIED`.
-12. **Unverified Review Spam**: Creating `/reviews/{reviewId}` for an undelivered order -> `PERMISSION_DENIED`.
+3. **Cross-Tenant Product Spoofing**: Creating `/vendorProducts/{id}` referencing another vendor's `vendorId` -> `PERMISSION_DENIED`.
+4. **Vendor Mutating Master Catalogue**: Vendor attempting `create` or `update` on `/catalogue/{catalogueId}` -> `PERMISSION_DENIED`.
+5. **Orphan / Deactivated Catalogue Listing**: Vendor creating `/vendorProducts/{id}` for a nonexistent or deactivated `catalogueId` -> `PERMISSION_DENIED`.
+6. **Fake Payment Bypass**: Updating `/orders/{orderId}` to `paymentStatus: "paid"` without an atomic `/payments/{paymentId}` and 64-char `gatewaySignature` -> `PERMISSION_DENIED`.
+7. **Amount Tampering**: Creating `/payments/{paymentId}` with `amount: 1` when order `totalAmount` is `450` -> `PERMISSION_DENIED`.
+8. **Unauthorized Order Read**: Customer B reading Customer A's `/orders/{orderId}` -> `PERMISSION_DENIED`.
+9. **Delivery Hijacking**: Delivery Partner B updating Delivery Partner A's `/deliveries/{deliveryId}` -> `PERMISSION_DENIED`.
+10. **Terminal State Reversal**: Vendor changing a `delivered` order back to `accepted` -> `PERMISSION_DENIED`.
+11. **PII Scraping**: Signed-in User B attempting `get` or `list` on `/users/userA/private/contact` -> `PERMISSION_DENIED`.
+12. **Unverified Review Spam**: Creating `/reviews/{reviewId}` for an undelivered order or mismatched vendor -> `PERMISSION_DENIED`.
+

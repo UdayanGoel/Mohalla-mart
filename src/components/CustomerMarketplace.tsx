@@ -17,7 +17,6 @@ import {
   Loader2,
   CreditCard,
   Truck,
-  Trash2,
   ChevronRight,
   Leaf,
   Croissant,
@@ -56,16 +55,24 @@ import {
   haversineKm,
 } from '../lib/geo';
 import { safeParseJsonResponse } from '../lib/http';
+import {
+  fetchFirestoreProducts,
+  searchCatalogueProducts,
+  searchFirestoreProducts,
+} from '../lib/productSearch';
+import { computeVendorRatingMap } from '../lib/reviews';
 import { seedInitialMarketplaceIfEmpty } from '../lib/seedMarketplace';
 import {
   FIELD_LIMITS,
   MARKET_CATEGORIES,
   type CartItem,
+  type CatalogueItem,
   type Order,
   type Product,
   type Review,
   type UserPrivateInfo,
   type UserProfile,
+  type VendorProduct,
   type VendorShop,
 } from '../types/marketplace';
 import { DeliveryRouteMap, LocationPicker, ShopLocatorMap } from './MapsView';
@@ -77,15 +84,24 @@ import {
 } from '../data/shops';
 import { ShopCard as LocalShopCard } from './marketplace/ShopCard';
 import { ProductCard as LocalProductCard } from './marketplace/ProductCard';
+import { CartDrawer } from './marketplace/CartDrawer';
+import { SearchOverlay } from './marketplace/SearchOverlay';
+import { VendorComparisonModal } from './marketplace/VendorComparisonModal';
 
 interface CustomerMarketplaceProps {
-  activeSection: 'discover' | 'shops' | 'orders';
-  onChangeSection: (section: 'discover' | 'shops' | 'orders') => void;
+  activeSection: 'discover' | 'categories' | 'shops' | 'orders';
+  onChangeSection: (
+    section: 'discover' | 'categories' | 'shops' | 'orders'
+  ) => void;
   firebaseUser: User | null;
   profile: UserProfile | null;
   privateInfo: UserPrivateInfo | null;
   vendors: VendorShop[];
+  catalogueItems?: CatalogueItem[];
+  catalogueLoaded?: boolean;
+  vendorProducts?: VendorProduct[];
   products: Product[];
+  productsLoaded?: boolean;
   reviews: Review[];
   orders: Order[];
   cartItems: CartItem[];
@@ -95,6 +111,7 @@ interface CustomerMarketplaceProps {
   onOpenAuth: () => void;
   onOpenVendorPortal?: () => void;
   onOpenAiAssistant: () => void;
+  onOpenAdminCatalogue?: () => void;
   onStartPayment: (order: Order) => void;
   selectedVendorId: string | null;
   onSelectVendorId: (id: string | null) => void;
@@ -104,7 +121,7 @@ interface CustomerMarketplaceProps {
   externalCategory?: string;
   onCategorySync?: (cat: string) => void;
   openLocationTick?: number;
-  aiSearchTick?: number;
+  searchSubmitTick?: number;
   onNeighborhoodSync?: (neighborhood: string) => void;
 }
 
@@ -161,6 +178,16 @@ const CATEGORY_ICON_MAP: Record<
   React.ComponentType<{ className?: string }>
 > = {
   All: ShoppingBag,
+  'Fruits & Vegetables': Leaf,
+  'Dairy, Bread & Eggs': Croissant,
+  'Atta, Rice & Dal': Store,
+  'Oils, Ghee & Masala': Flame,
+  'Tea, Coffee & Beverages': Coffee,
+  'Snacks & Biscuits': Package,
+  'Instant Foods & Sauces': Coffee,
+  'Personal Care': ShieldCheck,
+  'Home & Cleaning': Package,
+  'Household & Stationery': BookOpen,
   'Groceries & Produce': Leaf,
   'Bakery & Dairy': Croissant,
   'Spices & Pantry': Flame,
@@ -168,7 +195,6 @@ const CATEGORY_ICON_MAP: Record<
   'Household & Care': Package,
   'Stationery & Print': BookOpen,
   'Kirana & Groceries': Store,
-  'Fruits & Vegetables': Leaf,
   'Snacks & Drinks': Coffee,
   'Mobile & Tech': Smartphone,
   'Chemist & Hygiene': ShieldCheck,
@@ -176,9 +202,18 @@ const CATEGORY_ICON_MAP: Record<
 
 const CATEGORY_IMAGE_MAP: Record<string, string> = {
   All: GENERATED_ASSETS.heroCream,
+  'Fruits & Vegetables': '/src/assets/images/prod_red_tomatoes_1795800273625.jpg',
+  'Dairy, Bread & Eggs': GENERATED_ASSETS.shopBakery,
+  'Atta, Rice & Dal': '/src/assets/images/prod_wheat_atta_rice_1795800272214.jpg',
+  'Oils, Ghee & Masala': '/src/assets/images/prod_toor_dal_oil_1795800272704.jpg',
+  'Tea, Coffee & Beverages': '/src/assets/images/prod_cola_cold_drinks_1795800399457.jpg',
+  'Snacks & Biscuits': '/src/assets/images/prod_tea_biscuits_bhujia_1795800273536.jpg',
+  'Instant Foods & Sauces': '/src/assets/images/prod_masala_noodles_1795800276078.jpg',
+  'Personal Care': '/src/assets/images/prod_toothpaste_shampoo_1795800399161.jpg',
+  'Home & Cleaning': '/src/assets/images/prod_hand_sanitizer_soap_1795800399845.jpg',
+  'Household & Stationery': '/src/assets/images/prod_ruled_notebooks_1795800271205.jpg',
   'Stationery & Print': '/src/assets/images/prod_ruled_notebooks_1795800271205.jpg',
   'Kirana & Groceries': '/src/assets/images/prod_wheat_atta_rice_1795800272214.jpg',
-  'Fruits & Vegetables': '/src/assets/images/prod_red_tomatoes_1795800273625.jpg',
   'Snacks & Drinks': '/src/assets/images/prod_potato_chips_1795800276081.jpg',
   'Mobile & Tech': '/src/assets/images/prod_usbc_cable_1795800366809.jpg',
   'Chemist & Hygiene': '/src/assets/images/prod_hand_sanitizer_soap_1795800399845.jpg',
@@ -202,7 +237,11 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
   profile,
   privateInfo,
   vendors,
+  catalogueItems = [],
+  catalogueLoaded = true,
+  vendorProducts = [],
   products,
+  productsLoaded = true,
   reviews,
   orders,
   cartItems,
@@ -212,6 +251,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
   onOpenAuth,
   onOpenVendorPortal,
   onOpenAiAssistant,
+  onOpenAdminCatalogue,
   onStartPayment,
   selectedVendorId,
   onSelectVendorId,
@@ -221,28 +261,41 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
   externalCategory,
   onCategorySync,
   openLocationTick = 0,
-  aiSearchTick = 0,
+  searchSubmitTick = 0,
   onNeighborhoodSync,
 }) => {
   const [searchQuery, setSearchQuery] = useState(externalSearchQuery ?? '');
+  const [debouncedSearchQuery, setDebouncedSearchQuery] = useState(
+    (externalSearchQuery ?? '').trim()
+  );
   const [shopSearchQuery, setShopSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>(
     externalCategory || 'All'
   );
+  const [selectedSubcategory, setSelectedSubcategory] = useState<string>('All');
   const [sortBy, setSortBy] = useState<
     'featured' | 'price_asc' | 'price_desc' | 'stock_desc'
   >('featured');
   const [maxDistanceKm, setMaxDistanceKm] = useState<number>(50);
   const [viewMode, setViewMode] = useState<'grid' | 'map'>('grid');
   const [activeProduct, setActiveProduct] = useState<Product | null>(null);
+  const [comparingCatalogueItem, setComparingCatalogueItem] =
+    useState<CatalogueItem | null>(null);
+  const [cartConflict, setCartConflict] = useState<{
+    currentVendorName: string;
+    currentCount: number;
+    nextVendorName: string;
+    nextItem: CartItem;
+  } | null>(null);
+  const [searchOverlayOpen, setSearchOverlayOpen] = useState(false);
 
-  // Natural language AI search state
-  const [aiSearchIds, setAiSearchIds] = useState<string[] | null>(null);
-  const [aiSearchSummary, setAiSearchSummary] = useState<string | null>(null);
-  const [aiSearchError, setAiSearchError] = useState<string | null>(null);
-  const [aiSearching, setAiSearching] = useState(false);
+  // Direct Firestore product search state
+  const [dbSearchCatalog, setDbSearchCatalog] = useState<Product[] | null>(null);
+  const [searchingDb, setSearchingDb] = useState(false);
+  const [searchDbError, setSearchDbError] = useState<string | null>(null);
 
   // AI Recommendations state
+  const [showAiPicks, setShowAiPicks] = useState(false);
   const [selectedInterests, setSelectedInterests] = useState<string[]>([]);
   const [customInterest, setCustomInterest] = useState('');
   const [aiRecs, setAiRecs] = useState<{ ids: string[]; reason: string } | null>(
@@ -296,12 +349,65 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
     if (externalSearchQuery !== undefined && externalSearchQuery !== searchQuery) {
       setSearchQuery(externalSearchQuery);
       if (!externalSearchQuery.trim()) {
-        setAiSearchIds(null);
-        setAiSearchSummary(null);
-        setAiSearchError(null);
+        setDebouncedSearchQuery('');
+        setDbSearchCatalog(null);
+        setSearchDbError(null);
       }
     }
   }, [externalSearchQuery]);
+
+  // Short debounce (280ms) before executing Firestore product search
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!trimmed) {
+      setDebouncedSearchQuery('');
+      setDbSearchCatalog(null);
+      setSearchDbError(null);
+      setSearchingDb(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedSearchQuery(trimmed);
+    }, 280);
+    return () => window.clearTimeout(timer);
+  }, [searchQuery]);
+
+  // Immediate trigger when user presses Enter / clicks Search button
+  useEffect(() => {
+    if (searchSubmitTick <= 0) return;
+    setDebouncedSearchQuery(searchQuery.trim());
+  }, [searchSubmitTick]);
+
+  // Keep search catalog automatically synchronized whenever Firestore live snapshot updates (adds/edits/stock)
+  useEffect(() => {
+    if (products.length > 0 || productsLoaded) {
+      setDbSearchCatalog(products);
+    }
+  }, [products, productsLoaded]);
+
+  // Query Firestore directly after debounce for non-empty search terms
+  useEffect(() => {
+    if (!debouncedSearchQuery) return;
+    let cancelled = false;
+    setSearchingDb(true);
+    setSearchDbError(null);
+    fetchFirestoreProducts()
+      .then((fetched) => {
+        if (cancelled) return;
+        setDbSearchCatalog(fetched);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSearchDbError('Unable to fetch latest products from Firestore.');
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setSearchingDb(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [debouncedSearchQuery, searchSubmitTick]);
 
   useEffect(() => {
     if (externalCategory !== undefined && externalCategory !== selectedCategory) {
@@ -311,11 +417,17 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
 
   const updateSearchValue = (nextVal: string) => {
     setSearchQuery(nextVal);
+    if (!nextVal.trim()) {
+      setDebouncedSearchQuery('');
+      setDbSearchCatalog(null);
+      setSearchDbError(null);
+    }
     onSearchSync?.(nextVal);
   };
 
   const updateSelectedCategory = (nextCat: string) => {
     setSelectedCategory(nextCat);
+    setSelectedSubcategory('All');
     onCategorySync?.(nextCat);
   };
 
@@ -466,8 +578,6 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
       setMaxDistanceKm(50);
       setSelectedCategory('All');
       setSearchQuery('');
-      setAiSearchIds(null);
-      setAiSearchSummary(null);
     } catch (err) {
       setSeedError(
         err instanceof Error
@@ -502,32 +612,90 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
     [browseLocation, profile]
   );
 
-  // Compute live vendor ratings from reviews
+  const vendorRatingMap = useMemo(
+    () => computeVendorRatingMap(reviews),
+    [reviews]
+  );
+
+  // Genuine customer review summary per vendor (never fabricated)
   const vendorStats = useMemo(() => {
-    const map: Record<string, { avg: number; count: number }> = {};
-    for (const r of reviews) {
-      const entry = map[r.vendorId] || { avg: 0, count: 0 };
-      entry.avg += r.rating;
-      entry.count += 1;
-      map[r.vendorId] = entry;
-    }
     const result: Record<string, { avg: number; count: number }> = {};
-    for (const key of Object.keys(map)) {
-      result[key] = {
-        avg: Number((map[key].avg / map[key].count).toFixed(1)),
-        count: map[key].count,
-      };
+    for (const [vendorId, summary] of vendorRatingMap.entries()) {
+      if (summary.count > 0 && summary.avg !== null) {
+        result[vendorId] = { avg: summary.avg, count: summary.count };
+      }
     }
     return result;
-  }, [reviews]);
+  }, [vendorRatingMap]);
+
+  const activeCatalogueItems = useMemo(
+    () => catalogueItems.filter((c) => c.isActive !== false),
+    [catalogueItems]
+  );
+
+  const catalogueMap = useMemo(() => {
+    const map: Record<string, CatalogueItem> = {};
+    for (const c of catalogueItems) {
+      map[c.id] = c;
+    }
+    return map;
+  }, [catalogueItems]);
+
+  const vendorMap = useMemo(() => {
+    const map: Record<string, VendorShop> = {};
+    for (const v of vendors) {
+      map[v.id] = v;
+    }
+    return map;
+  }, [vendors]);
+
+  // Unified offer/product map so CartDrawer, handleStepCart, & checkout read live price & stock
+  const offerSourceById = useMemo(() => {
+    const map: Record<
+      string,
+      { offerSource: 'vendorProducts' | 'products'; catalogueId?: string }
+    > = {};
+    for (const p of products) {
+      map[p.id] = { offerSource: 'products' };
+    }
+    for (const vp of vendorProducts) {
+      map[vp.id] = {
+        offerSource: 'vendorProducts',
+        catalogueId: vp.catalogueId,
+      };
+    }
+    return map;
+  }, [products, vendorProducts]);
 
   const productMap = useMemo(() => {
     const map: Record<string, Product> = {};
     for (const p of products) {
       map[p.id] = p;
     }
+    for (const vp of vendorProducts) {
+      const cat = catalogueMap[vp.catalogueId];
+      if (!cat) continue;
+      map[vp.id] = {
+        id: vp.id,
+        vendorId: vp.vendorId,
+        vendorOwnerId: vp.vendorOwnerId,
+        vendorName: vp.vendorName,
+        name: cat.name,
+        brand: cat.brand,
+        keywords: cat.keywords,
+        description: cat.description,
+        category: cat.category,
+        price: vp.price,
+        unit: cat.unit,
+        stock: vp.stock,
+        imageUrl: cat.imageUrl,
+        isAvailable: vp.isAvailable && cat.isActive !== false,
+        createdAt: vp.createdAt,
+        updatedAt: vp.updatedAt,
+      };
+    }
     return map;
-  }, [products]);
+  }, [products, vendorProducts, catalogueMap]);
 
   const vendorIdSet = useMemo(() => new Set(vendors.map((v) => v.id)), [vendors]);
 
@@ -544,8 +712,17 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
       if (!map[targetVendorId]) map[targetVendorId] = new Set();
       map[targetVendorId].add(p.category.toLowerCase());
     }
+    for (const vp of vendorProducts) {
+      const cat = catalogueMap[vp.catalogueId];
+      if (!cat) continue;
+      const targetVendorId = vendorIdSet.has(vp.vendorId)
+        ? vp.vendorId
+        : vendors.find((v) => v.ownerId === vp.vendorOwnerId)?.id || vp.vendorId;
+      if (!map[targetVendorId]) map[targetVendorId] = new Set();
+      map[targetVendorId].add(cat.category.toLowerCase());
+    }
     return map;
-  }, [products, vendors, vendorIdSet]);
+  }, [products, vendorProducts, catalogueMap, vendors, vendorIdSet]);
 
   const vendorProductCountMap = useMemo(() => {
     const map: Record<string, number> = {};
@@ -553,8 +730,15 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
       const targetVendorId = resolveVendorIdForProduct(p);
       map[targetVendorId] = (map[targetVendorId] ?? 0) + 1;
     }
+    for (const vp of vendorProducts) {
+      if (!catalogueMap[vp.catalogueId]) continue;
+      const targetVendorId = vendorIdSet.has(vp.vendorId)
+        ? vp.vendorId
+        : vendors.find((v) => v.ownerId === vp.vendorOwnerId)?.id || vp.vendorId;
+      map[targetVendorId] = (map[targetVendorId] ?? 0) + 1;
+    }
     return map;
-  }, [products, vendors, vendorIdSet]);
+  }, [products, vendorProducts, catalogueMap, vendors, vendorIdSet]);
 
   const vendorProductsIndexMap = useMemo(() => {
     const map: Record<string, Product[]> = {};
@@ -563,8 +747,17 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
       if (!map[targetVendorId]) map[targetVendorId] = [];
       map[targetVendorId].push(p);
     }
+    for (const vp of vendorProducts) {
+      const joined = productMap[vp.id];
+      if (!joined) continue;
+      const targetVendorId = vendorIdSet.has(vp.vendorId)
+        ? vp.vendorId
+        : vendors.find((v) => v.ownerId === vp.vendorOwnerId)?.id || vp.vendorId;
+      if (!map[targetVendorId]) map[targetVendorId] = [];
+      map[targetVendorId].push(joined);
+    }
     return map;
-  }, [products, vendors, vendorIdSet]);
+  }, [products, vendorProducts, productMap, vendors, vendorIdSet]);
 
   const getSafeVendorCoords = (v: VendorShop) => ({
     lat:
@@ -643,47 +836,172 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
     shopSearchQuery,
   ]);
 
-  const filteredProducts = useMemo(() => {
-    let list = products.filter((p) => {
-      if (
-        maxDistanceKm < 50 &&
-        vendors.length > 0 &&
-        !distanceMatchedVendorIds.has(p.vendorId)
-      ) {
-        return false;
-      }
-      if (
-        selectedCategory !== 'All' &&
-        p.category.toLowerCase() !== selectedCategory.toLowerCase()
-      ) {
-        return false;
-      }
-      return true;
-    });
+  const activeSearchTerm = debouncedSearchQuery.trim();
+  const isSearching = activeSearchTerm.length > 0;
+  const searchCatalog = dbSearchCatalog ?? products;
 
-    if (aiSearchIds && aiSearchIds.length > 0) {
-      const rank: Record<string, number> = {};
-      aiSearchIds.forEach((id, i) => {
-        rank[id] = i;
+  // Aggregate live vendor offer counts and lowest prices for every Master Catalogue item
+  const catalogueOfferSummary = useMemo(() => {
+    const openVendorIds = new Set(
+      vendors
+        .filter((v) => {
+          if (v.isOpen === false || v.isActive === false) return false;
+          if (maxDistanceKm < 50 && !distanceMatchedVendorIds.has(v.id)) {
+            return false;
+          }
+          return true;
+        })
+        .map((v) => v.id)
+    );
+    const openOwnerIds = new Set(
+      vendors
+        .filter((v) => openVendorIds.has(v.id) && v.ownerId)
+        .map((v) => v.ownerId)
+    );
+
+    const map: Record<string, { minPrice: number | null; shopCount: number }> = {};
+    for (const vp of vendorProducts) {
+      if (!vp.isAvailable || vp.stock <= 0 || vp.price <= 0) continue;
+      if (
+        vendors.length > 0 &&
+        !openVendorIds.has(vp.vendorId) &&
+        !openOwnerIds.has(vp.vendorOwnerId)
+      ) {
+        continue;
+      }
+      const cur = map[vp.catalogueId] || { minPrice: null, shopCount: 0 };
+      cur.shopCount += 1;
+      cur.minPrice =
+        cur.minPrice === null ? vp.price : Math.min(cur.minPrice, vp.price);
+      map[vp.catalogueId] = cur;
+    }
+    return map;
+  }, [vendorProducts, vendors, maxDistanceKm, distanceMatchedVendorIds]);
+
+  const stockedCatalogueIdSet = useMemo(
+    () => new Set(Object.keys(catalogueOfferSummary)),
+    [catalogueOfferSummary]
+  );
+
+  const availableSubcategories = useMemo(() => {
+    if (selectedCategory === 'All' || activeCatalogueItems.length === 0) return [];
+    const set = new Set<string>();
+    for (const item of activeCatalogueItems) {
+      if (item.category.toLowerCase() === selectedCategory.toLowerCase() && item.subcategory) {
+        set.add(item.subcategory);
+      }
+    }
+    return Array.from(set);
+  }, [activeCatalogueItems, selectedCategory]);
+
+  const filteredCatalogueItems = useMemo(() => {
+    if (activeCatalogueItems.length === 0) return [];
+
+    let list: CatalogueItem[];
+    if (isSearching) {
+      list = searchCatalogueProducts(activeCatalogueItems, activeSearchTerm, {
+        category: selectedCategory,
+        subcategory: selectedSubcategory,
+        stockedCatalogueIds: stockedCatalogueIdSet,
       });
-      list = list
-        .filter((p) => idIn(p.id, aiSearchIds))
-        .sort((a, b) => (rank[a.id] ?? 999) - (rank[b.id] ?? 999));
-    } else if (searchQuery.trim()) {
-      const q = searchQuery.trim().toLowerCase();
-      list = list.filter(
-        (p) =>
-          p.name.toLowerCase().includes(q) ||
-          p.category.toLowerCase().includes(q) ||
-          p.vendorName.toLowerCase().includes(q) ||
-          (p.description || '').toLowerCase().includes(q)
-      );
+    } else {
+      list = activeCatalogueItems.filter((item) => {
+        if (
+          selectedCategory !== 'All' &&
+          item.category.toLowerCase() !== selectedCategory.toLowerCase()
+        ) {
+          return false;
+        }
+        if (
+          selectedSubcategory !== 'All' &&
+          item.subcategory.toLowerCase() !== selectedSubcategory.toLowerCase()
+        ) {
+          return false;
+        }
+        return true;
+      });
     }
 
+    if (sortBy === 'price_asc') {
+      list = [...list].sort((a, b) => {
+        const pa = catalogueOfferSummary[a.id]?.minPrice ?? Number.POSITIVE_INFINITY;
+        const pb = catalogueOfferSummary[b.id]?.minPrice ?? Number.POSITIVE_INFINITY;
+        if (pa !== pb) return pa - pb;
+        return a.name.localeCompare(b.name);
+      });
+    } else if (sortBy === 'price_desc') {
+      list = [...list].sort((a, b) => {
+        const pa = catalogueOfferSummary[a.id]?.minPrice ?? -1;
+        const pb = catalogueOfferSummary[b.id]?.minPrice ?? -1;
+        if (pb !== pa) return pb - pa;
+        return a.name.localeCompare(b.name);
+      });
+    } else if (sortBy === 'stock_desc') {
+      list = [...list].sort((a, b) => {
+        const sa = catalogueOfferSummary[a.id]?.shopCount ?? 0;
+        const sb = catalogueOfferSummary[b.id]?.shopCount ?? 0;
+        if (sb !== sa) return sb - sa;
+        return a.name.localeCompare(b.name);
+      });
+    } else if (!isSearching) {
+      // Featured: items stocked by nearby open shops first, then full curated catalogue
+      list = [...list].sort((a, b) => {
+        const sa = catalogueOfferSummary[a.id]?.shopCount ?? 0;
+        const sb = catalogueOfferSummary[b.id]?.shopCount ?? 0;
+        if ((sb > 0 ? 1 : 0) !== (sa > 0 ? 1 : 0)) {
+          return (sb > 0 ? 1 : 0) - (sa > 0 ? 1 : 0);
+        }
+        if (sb !== sa) return sb - sa;
+        return a.name.localeCompare(b.name);
+      });
+    }
+
+    return list;
+  }, [
+    activeCatalogueItems,
+    isSearching,
+    activeSearchTerm,
+    selectedCategory,
+    selectedSubcategory,
+    stockedCatalogueIdSet,
+    sortBy,
+    catalogueOfferSummary,
+  ]);
+
+  const filteredProducts = useMemo(() => {
     const getCreatedMillis = (ts: unknown): number =>
       ts && typeof ts === 'object' && 'toMillis' in ts
         ? (ts as { toMillis: () => number }).toMillis()
         : 0;
+
+    let list: Product[];
+
+    if (isSearching) {
+      list = searchFirestoreProducts(searchCatalog, activeSearchTerm, {
+        category: selectedCategory,
+        allowedVendorIds:
+          maxDistanceKm < 50 && vendors.length > 0
+            ? distanceMatchedVendorIds
+            : null,
+      });
+    } else {
+      list = products.filter((p) => {
+        if (
+          maxDistanceKm < 50 &&
+          vendors.length > 0 &&
+          !distanceMatchedVendorIds.has(p.vendorId)
+        ) {
+          return false;
+        }
+        if (
+          selectedCategory !== 'All' &&
+          p.category.toLowerCase() !== selectedCategory.toLowerCase()
+        ) {
+          return false;
+        }
+        return true;
+      });
+    }
 
     if (sortBy === 'price_asc') {
       list = [...list].sort((a, b) => a.price - b.price);
@@ -696,7 +1014,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
         if (bAvail !== aAvail) return bAvail - aAvail;
         return b.stock - a.stock;
       });
-    } else if (sortBy === 'featured' && (!aiSearchIds || aiSearchIds.length === 0)) {
+    } else if (sortBy === 'featured' && !isSearching) {
       list = [...list].sort(
         (a, b) =>
           getCreatedMillis(b.createdAt || b.updatedAt) -
@@ -706,21 +1024,24 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
 
     return list;
   }, [
+    isSearching,
+    searchCatalog,
+    activeSearchTerm,
     products,
     vendors.length,
     distanceMatchedVendorIds,
     maxDistanceKm,
     selectedCategory,
-    aiSearchIds,
-    searchQuery,
     sortBy,
   ]);
 
-  function idIn(id: string, arr: string[]) {
-    return arr.includes(id);
-  }
-
-  const isUsingLocalCatalog = products.length === 0;
+  const isMasterCatalogueMode = activeCatalogueItems.length > 0;
+  const isUsingLocalCatalog =
+    !isMasterCatalogueMode &&
+    !isSearching &&
+    productsLoaded &&
+    catalogueLoaded &&
+    products.length === 0;
   const isUsingLocalShops = vendors.length === 0;
 
   const displayCategories = useMemo(
@@ -734,6 +1055,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
   useEffect(() => {
     if (!displayCategories.includes(selectedCategory)) {
       setSelectedCategory('All');
+      setSelectedSubcategory('All');
     }
   }, [displayCategories, selectedCategory]);
 
@@ -815,20 +1137,33 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
       ts && typeof ts === 'object' && 'toMillis' in ts
         ? (ts as { toMillis: () => number }).toMillis()
         : 0;
-    return products
+
+    const catalogueOffersForVendor: Product[] = vendorProducts
       .filter(
-        (p) =>
-          p.vendorId === selectedVendor.id ||
-          (!vendorIdSet.has(p.vendorId) &&
-            Boolean(selectedVendor.ownerId) &&
-            p.vendorOwnerId === selectedVendor.ownerId)
+        (vp) =>
+          (vp.vendorId === selectedVendor.id ||
+            (Boolean(selectedVendor.ownerId) &&
+              vp.vendorOwnerId === selectedVendor.ownerId)) &&
+          Boolean(catalogueMap[vp.catalogueId]) &&
+          catalogueMap[vp.catalogueId].isActive !== false
       )
-      .sort(
-        (a, b) =>
-          getCreatedMillis(b.createdAt || b.updatedAt) -
-          getCreatedMillis(a.createdAt || a.updatedAt)
-      );
-  }, [products, selectedVendor, vendorIdSet]);
+      .map((vp) => productMap[vp.id])
+      .filter((p): p is Product => Boolean(p));
+
+    const legacyProductsForVendor = products.filter(
+      (p) =>
+        p.vendorId === selectedVendor.id ||
+        (!vendorIdSet.has(p.vendorId) &&
+          Boolean(selectedVendor.ownerId) &&
+          p.vendorOwnerId === selectedVendor.ownerId)
+    );
+
+    return [...catalogueOffersForVendor, ...legacyProductsForVendor].sort(
+      (a, b) =>
+        getCreatedMillis(b.createdAt || b.updatedAt) -
+        getCreatedMillis(a.createdAt || a.updatedAt)
+    );
+  }, [products, vendorProducts, catalogueMap, productMap, selectedVendor, vendorIdSet]);
 
   const selectedVendorReviews = useMemo(
     () =>
@@ -870,40 +1205,103 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
     [reviews]
   );
 
-  const handleAddToCart = async (product: Product) => {
+  const addCartItemWithSingleVendorCheck = async (
+    nextItem: CartItem,
+    maxStock: number
+  ) => {
     if (!firebaseUser) {
       onOpenAuth();
       return;
     }
-    if (product.stock <= 0 || !product.isAvailable) return;
-    const existing = cartItems.find((i) => i.productId === product.id);
+
+    if (
+      cartItems.length > 0 &&
+      cartItems.some((existing) => existing.vendorId !== nextItem.vendorId)
+    ) {
+      setCartConflict({
+        currentVendorName: cartItems[0].vendorName,
+        currentCount: cartItems.reduce((sum, i) => sum + i.quantity, 0),
+        nextVendorName: nextItem.vendorName,
+        nextItem,
+      });
+      return;
+    }
+
+    const existing = cartItems.find((i) => i.productId === nextItem.productId);
     const nextItems = existing
       ? cartItems.map((i) =>
-          i.productId === product.id
+          i.productId === nextItem.productId
             ? {
                 ...i,
-                name: product.name,
-                price: product.price,
-                unit: product.unit,
-                quantity: Math.min(50, product.stock, i.quantity + 1),
+                name: nextItem.name,
+                price: nextItem.price,
+                unit: nextItem.unit,
+                quantity: Math.min(50, maxStock, i.quantity + 1),
               }
             : i
         )
-      : [
-          ...cartItems,
-          {
-            productId: product.id,
-            vendorId: product.vendorId,
-            vendorOwnerId: product.vendorOwnerId,
-            vendorName: product.vendorName,
-            name: product.name,
-            price: product.price,
-            unit: product.unit,
-            quantity: 1,
-            imageUrl: product.imageUrl || GENERATED_ASSETS.productBasket,
-          },
-        ];
+      : [...cartItems, nextItem];
+
     await onUpdateCart(nextItems);
+  };
+
+  const handleChooseVendorOffer = async (
+    offer: VendorProduct,
+    item: CatalogueItem,
+    vendor: VendorShop
+  ) => {
+    if (!offer.isAvailable || offer.stock <= 0 || offer.price <= 0) return;
+    await addCartItemWithSingleVendorCheck(
+      {
+        productId: offer.id,
+        vendorProductId: offer.id,
+        catalogueId: item.id,
+        offerSource: 'vendorProducts',
+        vendorId: vendor.id,
+        vendorOwnerId: vendor.ownerId,
+        vendorName: vendor.shopName,
+        name: item.name,
+        price: offer.price,
+        unit: item.unit,
+        quantity: 1,
+        imageUrl: item.imageUrl || GENERATED_ASSETS.productBasket,
+      },
+      offer.stock
+    );
+  };
+
+  const handleAddToCart = async (product: Product) => {
+    if (product.stock <= 0 || !product.isAvailable) return;
+    const sourceMeta = offerSourceById[product.id];
+    const targetVendor = vendorMap[product.vendorId];
+    await addCartItemWithSingleVendorCheck(
+      {
+        productId: product.id,
+        ...(sourceMeta?.offerSource === 'vendorProducts'
+          ? {
+              vendorProductId: product.id,
+              catalogueId: sourceMeta.catalogueId,
+              offerSource: 'vendorProducts' as const,
+            }
+          : { offerSource: 'products' as const }),
+        vendorId: targetVendor ? targetVendor.id : product.vendorId,
+        vendorOwnerId: targetVendor ? targetVendor.ownerId : product.vendorOwnerId,
+        vendorName: targetVendor ? targetVendor.shopName : product.vendorName,
+        name: product.name,
+        price: product.price,
+        unit: product.unit,
+        quantity: 1,
+        imageUrl: product.imageUrl || GENERATED_ASSETS.productBasket,
+      },
+      product.stock
+    );
+  };
+
+  const handleConfirmSwitchShop = async () => {
+    if (!cartConflict) return;
+    const chosen = cartConflict.nextItem;
+    setCartConflict(null);
+    await onUpdateCart([chosen]);
   };
 
   const handleStepCart = async (productId: string, delta: number) => {
@@ -960,103 +1358,12 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
     await onUpdateCart([]);
   };
 
-  const handleNaturalSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = searchQuery.trim();
-    if (!q) {
-      setAiSearchIds(null);
-      setAiSearchSummary(null);
-      setAiSearchError(null);
-      return;
-    }
-    setAiSearching(true);
-    setAiSearchError(null);
-    try {
-      const res = await fetch('/api/ai/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: q, products }),
-      });
-      const parsed = await safeParseJsonResponse<{
-        matchedProductIds?: string[];
-        summary?: string;
-        error?: string;
-      }>(res);
-      if (
-        parsed.ok &&
-        parsed.isJson &&
-        Array.isArray(parsed.data?.matchedProductIds)
-      ) {
-        setAiSearchIds(parsed.data.matchedProductIds);
-        setAiSearchSummary(
-          parsed.data.summary || `AI matched results for "${q}"`
-        );
-      } else {
-        setAiSearchIds(null);
-        setAiSearchSummary(null);
-        setAiSearchError(
-          parsed.errorMessage ||
-            parsed.data?.error ||
-            'AI search could not complete.'
-        );
-      }
-    } catch {
-      setAiSearchIds(null);
-      setAiSearchError('Network error while contacting AI search.');
-    } finally {
-      setAiSearching(false);
-    }
+  const handleClearSearch = () => {
+    updateSearchValue('');
+    setDebouncedSearchQuery('');
+    setDbSearchCatalog(null);
+    setSearchDbError(null);
   };
-
-  useEffect(() => {
-    if (aiSearchTick <= 0) return;
-    const q = searchQuery.trim();
-    if (!q) {
-      setAiSearchIds(null);
-      setAiSearchSummary(null);
-      setAiSearchError(null);
-      return;
-    }
-    if (products.length > 0) {
-      setAiSearching(true);
-      setAiSearchError(null);
-      fetch('/api/ai/search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ query: q, products }),
-      })
-        .then(async (res) => {
-          const parsed = await safeParseJsonResponse<{
-            matchedProductIds?: string[];
-            summary?: string;
-            error?: string;
-          }>(res);
-          if (
-            parsed.ok &&
-            parsed.isJson &&
-            Array.isArray(parsed.data?.matchedProductIds)
-          ) {
-            setAiSearchIds(parsed.data.matchedProductIds);
-            setAiSearchSummary(
-              parsed.data.summary || `AI matched results for "${q}"`
-            );
-          } else {
-            setAiSearchIds(null);
-            setAiSearchSummary(null);
-            setAiSearchError(
-              parsed.errorMessage ||
-                parsed.data?.error ||
-                'AI search could not complete.'
-            );
-          }
-        })
-        .catch(() => {
-          setAiSearchIds(null);
-          setAiSearchError('Network error while contacting AI search.');
-        })
-        .finally(() => setAiSearching(false));
-    }
-  }, [aiSearchTick]);
 
   const fetchAiRecommendations = async (overrideInterests?: string[]) => {
     if (products.length === 0) return;
@@ -1143,38 +1450,125 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
     try {
       const orderId = makeId('ord');
       const createdOrder = await runTransaction(db, async (tx) => {
-        const productSnaps: Array<{ item: CartItem; fresh: Product }> = [];
-        for (const item of group.items) {
-          const pSnap = await tx.get(doc(db, 'products', item.productId));
-          if (!pSnap.exists()) {
-            throw new Error(
-              `"${item.name}" is no longer listed. Please remove it from your basket.`
-            );
-          }
-          const fresh = pSnap.data() as Product;
-          if (fresh.vendorId !== group.vendorId) {
-            throw new Error(`"${fresh.name}" does not belong to ${group.vendorName}.`);
-          }
-          if (!fresh.isAvailable || fresh.stock <= 0) {
-            throw new Error(
-              `"${fresh.name}" is currently out of stock. Please remove it from your basket.`
-            );
-          }
-          if (fresh.stock < item.quantity) {
-            throw new Error(
-              `"${fresh.name}" only has ${fresh.stock} left in stock. Please lower the quantity in your basket.`
-            );
-          }
-          productSnaps.push({ item, fresh });
+        const vendorDocSnap = await tx.get(doc(db, 'vendors', group.vendorId));
+        const liveVendor = vendorDocSnap.exists()
+          ? (vendorDocSnap.data() as VendorShop)
+          : vendorMap[group.vendorId];
+        if (liveVendor && liveVendor.isOpen === false) {
+          throw new Error(
+            `${group.vendorName} is currently closed for new orders.`
+          );
         }
 
-        const validatedItems = productSnaps.map(({ item, fresh }) => ({
-          productId: item.productId,
-          name: fresh.name,
-          price: fresh.price,
-          unit: fresh.unit,
-          quantity: item.quantity,
-        }));
+        const resolvedDeliveryFee =
+          liveVendor &&
+          typeof liveVendor.deliveryFee === 'number' &&
+          Number.isFinite(liveVendor.deliveryFee) &&
+          liveVendor.deliveryFee >= 0
+            ? liveVendor.deliveryFee
+            : DELIVERY_FEE;
+
+        const validatedItems: Array<{
+          productId: string;
+          vendorProductId?: string;
+          catalogueId?: string;
+          offerSource: 'vendorProducts' | 'products';
+          name: string;
+          imageUrl?: string;
+          price: number;
+          unit: string;
+          quantity: number;
+        }> = [];
+
+        for (const item of group.items) {
+          const isOffer =
+            item.offerSource === 'vendorProducts' || Boolean(item.vendorProductId);
+
+          if (isOffer) {
+            const offerId = item.vendorProductId || item.productId;
+            const oSnap = await tx.get(doc(db, 'vendorProducts', offerId));
+            if (!oSnap.exists()) {
+              throw new Error(
+                `"${item.name}" is no longer available from ${group.vendorName}. Please remove it from your basket.`
+              );
+            }
+            const freshOffer = oSnap.data() as VendorProduct;
+            if (freshOffer.vendorId !== group.vendorId) {
+              throw new Error(`"${item.name}" does not belong to ${group.vendorName}.`);
+            }
+            if (!freshOffer.isAvailable || freshOffer.stock <= 0) {
+              throw new Error(
+                `"${item.name}" is currently out of stock. Please remove it from your basket.`
+              );
+            }
+            if (freshOffer.stock < item.quantity) {
+              throw new Error(
+                `"${item.name}" only has ${freshOffer.stock} left in stock. Please lower the quantity in your basket.`
+              );
+            }
+
+            const catSnap = await tx.get(
+              doc(db, 'catalogue', freshOffer.catalogueId)
+            );
+            const catItem = catSnap.exists()
+              ? (catSnap.data() as CatalogueItem)
+              : catalogueMap[freshOffer.catalogueId];
+            if (catItem && catItem.isActive === false) {
+              throw new Error(
+                `"${catItem.name}" has been deactivated in the Mohalla Mart catalogue.`
+              );
+            }
+
+            validatedItems.push({
+              productId: offerId,
+              vendorProductId: offerId,
+              catalogueId: freshOffer.catalogueId,
+              offerSource: 'vendorProducts',
+              name: catItem?.name || item.name,
+              ...(catItem?.imageUrl || item.imageUrl
+                ? { imageUrl: catItem?.imageUrl || item.imageUrl }
+                : {}),
+              price: freshOffer.price,
+              unit: catItem?.unit || item.unit,
+              quantity: item.quantity,
+            });
+          } else {
+            const pSnap = await tx.get(doc(db, 'products', item.productId));
+            if (!pSnap.exists()) {
+              throw new Error(
+                `"${item.name}" is no longer listed. Please remove it from your basket.`
+              );
+            }
+            const fresh = pSnap.data() as Product;
+            if (fresh.vendorId !== group.vendorId) {
+              throw new Error(
+                `"${fresh.name}" does not belong to ${group.vendorName}.`
+              );
+            }
+            if (!fresh.isAvailable || fresh.stock <= 0) {
+              throw new Error(
+                `"${fresh.name}" is currently out of stock. Please remove it from your basket.`
+              );
+            }
+            if (fresh.stock < item.quantity) {
+              throw new Error(
+                `"${fresh.name}" only has ${fresh.stock} left in stock. Please lower the quantity in your basket.`
+              );
+            }
+
+            validatedItems.push({
+              productId: item.productId,
+              offerSource: 'products',
+              name: fresh.name,
+              ...(fresh.imageUrl || item.imageUrl
+                ? { imageUrl: fresh.imageUrl || item.imageUrl }
+                : {}),
+              price: fresh.price,
+              unit: fresh.unit,
+              quantity: item.quantity,
+            });
+          }
+        }
 
         const subtotal =
           Math.round(
@@ -1183,18 +1577,19 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
               0
             ) * 100
           ) / 100;
-        const totalAmount = Math.round((subtotal + DELIVERY_FEE) * 100) / 100;
+        const totalAmount =
+          Math.round((subtotal + resolvedDeliveryFee) * 100) / 100;
 
         const orderDoc: Record<string, unknown> = {
           id: orderId,
           customerId: firebaseUser.uid,
           customerName: profile.displayName,
           vendorId: group.vendorId,
-          vendorOwnerId: group.vendorOwnerId,
-          vendorName: group.vendorName,
+          vendorOwnerId: liveVendor?.ownerId || group.vendorOwnerId,
+          vendorName: liveVendor?.shopName || group.vendorName,
           items: validatedItems,
           subtotal,
-          deliveryFee: DELIVERY_FEE,
+          deliveryFee: resolvedDeliveryFee,
           totalAmount,
           deliveryAddress: addr,
           deliveryLat: activeCoords.lat,
@@ -1347,18 +1742,18 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
     );
 
     return (
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-8">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-6 sm:space-y-8">
         <button
           type="button"
           onClick={() => onSelectVendorId(null)}
-          className="min-h-[40px] inline-flex items-center gap-2 px-3 py-1.5 -ml-3 text-sm font-semibold text-slate-700 hover:text-emerald-700 hover:bg-white rounded-xl transition-colors cursor-pointer"
+          className="min-h-[44px] inline-flex items-center gap-2 px-3 py-2 -ml-2 sm:-ml-3 text-sm font-semibold text-slate-700 hover:text-emerald-700 hover:bg-white rounded-xl transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
           Back to Marketplace
         </button>
 
-        <div className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-6 shadow-xs grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
-          <div className="lg:col-span-5 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 min-h-[220px] sm:min-h-[260px]">
+        <div className="rounded-2xl border border-slate-200/90 bg-white p-4 sm:p-6 shadow-xs grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 lg:gap-8 items-stretch">
+          <div className="lg:col-span-5 rounded-xl overflow-hidden border border-slate-200 bg-slate-100 h-[196px] sm:h-auto sm:min-h-[260px]">
             <img
               src={selectedVendor.imageUrl || GENERATED_ASSETS.shopGreens}
               alt={selectedVendor.shopName}
@@ -1400,11 +1795,13 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                   <MapPin className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                   {selectedVendor.address}
                 </span>
-                {stat && (
+                {stat ? (
                   <span className="inline-flex items-center gap-1 font-semibold text-slate-900 bg-amber-50 border border-amber-200/80 px-2.5 py-1 rounded-lg tabular-nums">
                     <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-400" />
-                    {stat.avg} ({stat.count} reviews)
+                    {stat.avg} ({stat.count} {stat.count === 1 ? 'review' : 'reviews'})
                   </span>
+                ) : (
+                  <span className="text-slate-500 font-medium">No reviews yet</span>
                 )}
               </div>
             </div>
@@ -1413,9 +1810,16 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
               <span className="font-medium text-slate-700 tabular-nums">
                 {selectedVendorProducts.length} products listed
               </span>
-              <span className="inline-flex items-center gap-1.5 text-emerald-800 font-medium">
+              <span className="inline-flex items-center gap-1.5 text-emerald-800 font-medium tabular-nums">
                 <Clock className="w-3.5 h-3.5" />
-                Flat neighbourhood delivery · {formatINR(DELIVERY_FEE)}
+                {typeof selectedVendor.deliveryFee === 'number' &&
+                selectedVendor.deliveryFee === 0
+                  ? 'Free neighbourhood delivery'
+                  : `Delivery ${formatINR(selectedVendor.deliveryFee ?? DELIVERY_FEE)}`}
+                {typeof selectedVendor.estimatedDeliveryMins === 'number' &&
+                selectedVendor.estimatedDeliveryMins > 0
+                  ? ` · Est. ~${selectedVendor.estimatedDeliveryMins} mins`
+                  : ''}
               </span>
             </div>
           </div>
@@ -1488,6 +1892,14 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
             onClose={() => setActiveProduct(null)}
             onAdd={() => void handleAddToCart(activeProduct)}
             onStep={(d) => void handleStepCart(activeProduct.id, d)}
+          />
+        )}
+
+        {cartConflict && (
+          <CartSwitchConflictModal
+            conflict={cartConflict}
+            onKeepCurrent={() => setCartConflict(null)}
+            onStartFresh={() => void handleConfirmSwitchShop()}
           />
         )}
       </div>
@@ -1674,28 +2086,28 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                      {order.status === 'pending_payment' && (
-                        <button
-                          type="button"
-                          onClick={() => onStartPayment(order)}
-                          className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer"
-                        >
-                          <CreditCard className="w-3.5 h-3.5" />
-                          Complete Payment
-                        </button>
-                      )}
+                    <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap items-stretch sm:items-center justify-end gap-2 pt-3 border-t border-slate-100">
                       {(order.status === 'pending_payment' ||
                         order.status === 'placed') && (
                         <button
                           type="button"
                           disabled={cancellingOrderId === order.id}
                           onClick={() => void handleCancelOrder(order)}
-                          className="min-h-[42px] px-4 py-2 text-xs font-semibold text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-xl cursor-pointer disabled:opacity-50"
+                          className="min-h-[44px] px-4 py-2 text-xs font-semibold text-slate-600 hover:text-red-700 hover:bg-red-50 rounded-xl cursor-pointer disabled:opacity-50 text-center"
                         >
                           {cancellingOrderId === order.id
                             ? 'Cancelling...'
                             : 'Cancel Order'}
+                        </button>
+                      )}
+                      {order.status === 'pending_payment' && (
+                        <button
+                          type="button"
+                          onClick={() => onStartPayment(order)}
+                          className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer"
+                        >
+                          <CreditCard className="w-3.5 h-3.5" />
+                          Complete Payment
                         </button>
                       )}
                       {order.status === 'delivered' &&
@@ -1706,7 +2118,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                               setReviewError(null);
                               setReviewOrder(order);
                             }}
-                            className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-emerald-900 bg-amber-100/80 hover:bg-amber-200/80 rounded-xl cursor-pointer"
+                            className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-emerald-900 bg-amber-100/80 hover:bg-amber-200/80 rounded-xl cursor-pointer"
                           >
                             <Star className="w-3.5 h-3.5 fill-amber-500 text-amber-600" />
                             Rate &amp; Review Shop
@@ -1714,7 +2126,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                         )}
                       {order.status === 'delivered' &&
                         reviewedOrderIds.has(order.id) && (
-                          <span className="inline-flex items-center gap-1 text-xs text-emerald-700 font-semibold">
+                          <span className="inline-flex items-center justify-center sm:justify-start gap-1 text-xs text-emerald-700 font-semibold min-h-[36px]">
                             <CheckCircle2 className="w-4 h-4" />
                             Review Submitted
                           </span>
@@ -1727,39 +2139,72 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
           )}
         </div>
       ) : (
-        <div className="pb-12">
-          {/* AI Search status notice (shown only when active) */}
-          {(aiSearchSummary || aiSearchError || aiSearching) && (
-            <div className="page-width pt-4">
-              {aiSearching && (
-                <div className="flex items-center gap-2 text-xs font-medium text-[var(--forest)] bg-[var(--secondary)] border border-[var(--border)] rounded-[8px] px-3.5 py-2">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--primary)]" />
-                  <span>Searching your neighbourhood catalogue with AI...</span>
-                </div>
+        <div className="pb-6 sm:pb-12">
+          {/* Mobile Search Bar Trigger (opens dedicated full-screen SearchOverlay) */}
+          {(activeSection === 'discover' || activeSection === 'categories') && (
+            <div className="md:hidden page-width pt-3">
+              <button
+                type="button"
+                onClick={() => setSearchOverlayOpen(true)}
+                className="w-full h-[46px] px-3.5 rounded-xl bg-[var(--muted)] border border-[var(--border)] flex items-center gap-2.5 text-left cursor-pointer active:scale-[0.995] transition-transform"
+              >
+              <Search className="w-4 h-4 text-[var(--primary)] shrink-0" />
+              <span className="text-sm text-[var(--muted-foreground)] truncate flex-1">
+                {searchQuery.trim()
+                  ? searchQuery
+                  : 'Search milk, butter, rice, atta...'}
+              </span>
+              {searchQuery.trim() && (
+                <span className="text-[11px] font-semibold text-[var(--primary)] shrink-0">
+                  Edit
+                </span>
               )}
-              {aiSearchSummary && (
-                <div className="flex items-center justify-between gap-2 text-xs text-[var(--forest)] bg-[var(--secondary)] border border-[var(--border)] rounded-[8px] px-3.5 py-2">
-                  <span>{aiSearchSummary}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAiSearchIds(null);
-                      setAiSearchSummary(null);
-                      setAiSearchError(null);
-                      updateSearchValue('');
-                    }}
-                    className="underline font-semibold shrink-0 cursor-pointer text-[var(--primary)]"
-                  >
-                    Reset
-                  </button>
+            </button>
+            </div>
+          )}
+
+          {/* Direct Firestore Search Status Bar (shown while searching inline on desktop) */}
+          {isSearching && (
+            <div className="page-width pt-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--forest)] bg-[var(--secondary)] border border-[var(--border)] rounded-[10px] px-3.5 py-2.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  {searchingDb ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--primary)] shrink-0" />
+                  ) : (
+                    <Search className="w-3.5 h-3.5 text-[var(--primary)] shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {searchingDb &&
+                    filteredCatalogueItems.length === 0 &&
+                    filteredProducts.length === 0
+                      ? `Searching Mohalla Mart catalogue for “${activeSearchTerm}”...`
+                      : `${
+                          isMasterCatalogueMode
+                            ? filteredCatalogueItems.length + filteredProducts.length
+                            : filteredProducts.length
+                        } ${
+                          (isMasterCatalogueMode
+                            ? filteredCatalogueItems.length + filteredProducts.length
+                            : filteredProducts.length) === 1
+                            ? 'product'
+                            : 'products'
+                        } found for “${activeSearchTerm}”`}
+                  </span>
                 </div>
-              )}
-              {aiSearchError && (
+                <button
+                  type="button"
+                  onClick={handleClearSearch}
+                  className="min-h-[32px] px-2.5 rounded-[6px] bg-white border border-[var(--border)] hover:border-[var(--primary)] font-semibold shrink-0 cursor-pointer text-[var(--primary)]"
+                >
+                  Clear Search
+                </button>
+              </div>
+              {searchDbError && (
                 <div className="flex items-center justify-between gap-2 text-xs text-red-700 bg-red-50 border border-red-200 rounded-[8px] px-3.5 py-2">
-                  <span>{aiSearchError}</span>
+                  <span>{searchDbError}</span>
                   <button
                     type="button"
-                    onClick={() => setAiSearchError(null)}
+                    onClick={() => setSearchDbError(null)}
                     className="underline font-semibold shrink-0 cursor-pointer"
                   >
                     Dismiss
@@ -1769,34 +2214,34 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
             </div>
           )}
 
-          {/* Reference-Exact Hero Banner */}
-          {activeSection === 'discover' && (
-            <section className="page-width mt-4 sm:mt-6">
-              <div className="hero-surface hero-fade-overlay min-h-[295px] sm:min-h-[330px] flex items-center">
+          {/* Reference-Exact Hero Banner (compact & clean on mobile, full on desktop) */}
+          {activeSection === 'discover' && !isSearching && (
+            <section className="page-width mt-3 sm:mt-6">
+              <div className="hero-surface hero-fade-overlay min-h-[164px] sm:min-h-[320px] flex items-center">
                 <img
                   src={GENERATED_ASSETS.heroCream}
                   alt="Mohalla Mart fresh groceries in a woven cotton bag"
                   referrerPolicy="no-referrer"
-                  className="absolute inset-0 w-full h-full object-cover object-[64%_center] sm:object-right"
+                  className="absolute inset-0 w-full h-full object-cover object-[76%_center] sm:object-right"
                 />
 
-                <div className="relative z-10 w-full md:max-w-[55%] p-6 sm:p-9 lg:px-10 lg:py-9">
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-[5px] border border-[var(--primary)]/20 bg-white/40 text-[var(--forest)] text-[10px] sm:text-[11px] font-semibold tracking-wide uppercase mb-3.5 sm:mb-4">
+                <div className="relative z-10 w-full md:max-w-[55%] p-4 sm:p-9 lg:px-10 lg:py-9">
+                  <div className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[5px] border border-[var(--primary)]/20 bg-white/60 text-[var(--forest)] text-[11px] font-semibold tracking-wide uppercase mb-4">
                     <Leaf className="w-3 h-3 text-[var(--primary)]" />
                     <span>FRESH FINDS. LOCAL LOVE.</span>
                   </div>
 
-                  <h1 className="font-display text-[26px] sm:text-[36px] lg:text-[42px] font-extrabold text-[var(--forest)] leading-[1.15] tracking-tight">
+                  <h1 className="font-display text-[20px] sm:text-[36px] lg:text-[42px] font-extrabold text-[var(--forest)] leading-[1.15] tracking-tight max-w-[230px] sm:max-w-none">
                     Your Neighbourhood,
                     <br />
                     Your Marketplace.
                   </h1>
 
-                  <p className="text-[var(--forest)]/90 text-xs sm:text-[13px] leading-[1.75] max-w-[345px] mt-3 sm:mt-3.5 mb-5">
-                    Fresh groceries, daily essentials, and your favourite local shops. All just a few clicks away.
+                  <p className="text-[var(--forest)]/90 text-xs sm:text-[13px] leading-[1.55] sm:leading-[1.75] max-w-[230px] sm:max-w-[345px] mt-1.5 sm:mt-3.5 mb-3 sm:mb-5">
+                    Fresh groceries &amp; daily essentials from trusted neighbourhood shops.
                   </p>
 
-                  <div className="flex flex-wrap items-center gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
                     <button
                       type="button"
                       onClick={() => {
@@ -1804,16 +2249,16 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                           .getElementById('discover-products-section')
                           ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                       }}
-                      className="h-11 px-6 rounded-[8px] bg-[var(--primary)] hover:bg-[var(--forest)] text-white text-xs font-semibold inline-flex items-center gap-2 shadow-xs transition-colors cursor-pointer"
+                      className="min-h-[40px] sm:h-11 px-4 sm:px-6 rounded-xl sm:rounded-[8px] bg-[var(--primary)] hover:bg-[var(--forest)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
                     >
-                      <span>Shop your neighbourhood</span>
+                      <span>Shop now</span>
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>
                     {onOpenLocalMarket && (
                       <button
                         type="button"
                         onClick={() => onOpenLocalMarket()}
-                        className="h-11 px-4 rounded-[8px] bg-white/75 hover:bg-white text-[var(--forest)] border border-[var(--primary)]/20 text-xs font-semibold inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                        className="hidden sm:inline-flex h-11 px-4 rounded-[8px] bg-white/85 hover:bg-white text-[var(--forest)] border border-[var(--primary)]/25 text-xs font-semibold items-center justify-center gap-1.5 transition-colors cursor-pointer"
                       >
                         <Store className="w-3.5 h-3.5 text-[var(--primary)]" />
                         <span>
@@ -1825,7 +2270,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                     )}
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-4 text-[10px] font-medium text-[var(--forest)]">
+                  <div className="hidden sm:flex flex-wrap items-center gap-x-4 gap-y-1.5 mt-4 text-[10px] font-medium text-[var(--forest)]">
                     <span className="inline-flex items-center gap-1">
                       <ShieldCheck className="w-3 h-3 text-[var(--primary)]" />
                       Local stores you trust
@@ -1846,8 +2291,8 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                 </div>
               </div>
 
-              {/* 4-Column Benefits Strip */}
-              <div className="border-b border-[var(--border)] py-5 sm:py-6 mb-7 grid grid-cols-2 lg:grid-cols-4 gap-y-4">
+              {/* 4-Column Benefits Strip (Desktop) */}
+              <div className="hidden md:grid border-b border-[var(--border)] py-6 mb-7 grid-cols-4 gap-y-4">
                 {[
                   {
                     icon: Store,
@@ -1872,16 +2317,16 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                 ].map((benefit, idx) => (
                   <div
                     key={benefit.title}
-                    className={`flex items-center lg:justify-center gap-2.5 sm:gap-3 px-2 sm:px-3 ${
-                      idx % 2 === 0 ? 'border-r border-[var(--border)]' : 'lg:border-r lg:border-[var(--border)]'
-                    } ${idx === 3 ? 'lg:border-r-0' : ''}`}
+                    className={`flex items-center justify-center gap-3 px-3 ${
+                      idx < 3 ? 'border-r border-[var(--border)]' : ''
+                    }`}
                   >
-                    <benefit.icon className="w-5 h-5 sm:w-6 sm:h-6 text-[var(--primary)] shrink-0" />
+                    <benefit.icon className="w-6 h-6 text-[var(--primary)] shrink-0" />
                     <div className="min-w-0">
-                      <strong className="block text-[11px] sm:text-xs font-semibold text-[var(--forest)] truncate">
+                      <strong className="block text-xs font-semibold text-[var(--forest)] leading-snug">
                         {benefit.title}
                       </strong>
-                      <small className="block text-[9px] sm:text-[10px] text-[var(--muted-foreground)] mt-0.5 truncate">
+                      <small className="block text-[10px] text-[var(--muted-foreground)] mt-0.5 leading-snug">
                         {benefit.text}
                       </small>
                     </div>
@@ -1893,20 +2338,20 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
 
           {/* Page Title Banner when in "Local Shops" tab */}
           {activeSection === 'shops' && (
-            <section className="page-width pt-7 pb-5">
-              <div className="flex flex-wrap items-end justify-between gap-4">
+            <section className="page-width pt-4 sm:pt-7 pb-3 sm:pb-5">
+              <div className="flex flex-wrap items-end justify-between gap-3 sm:gap-4">
                 <div>
-                  <h1 className="font-display text-[25px] sm:text-[30px] font-bold text-[var(--forest)] tracking-tight">
+                  <h1 className="font-display text-[20px] sm:text-[30px] font-bold text-[var(--forest)] tracking-tight">
                     Good shops. Great neighbours.
                   </h1>
-                  <p className="text-xs sm:text-sm text-[var(--muted-foreground)] mt-1.5">
+                  <p className="text-xs sm:text-sm text-[var(--muted-foreground)] mt-1">
                     Explore verified local stores around {browseLocation.neighborhood}.
                   </p>
                 </div>
                 <button
                   type="button"
                   onClick={openLocationModal}
-                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-[8px] border border-[var(--border)] bg-[var(--muted)] hover:bg-[var(--secondary)] text-xs font-semibold text-[var(--forest)] cursor-pointer"
+                  className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--border)] bg-[var(--muted)] hover:bg-[var(--secondary)] text-xs font-semibold text-[var(--forest)] cursor-pointer"
                 >
                   <MapPin className="w-3.5 h-3.5 text-[var(--primary)]" />
                   <span>{browseLocation.neighborhood.split(',')[0]} · Change</span>
@@ -1915,23 +2360,35 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
             </section>
           )}
 
-          {/* Pastel Category Picture Grid ("What's on your list?" / Shop by Category) */}
-          <section className="page-width mb-7 sm:mb-8">
-            <div className="flex items-center justify-between gap-3 mb-4">
-              <h2 className="font-display text-[19px] sm:text-[22px] font-bold text-[var(--forest)]">
-                What’s on your list?
+          {/* Pastel Category Strip (Grid in Categories tab, Horizontal Strip on Discover) */}
+          <section
+            className={`page-width mb-5 sm:mb-8 ${
+              activeSection === 'discover' ? 'mt-5 sm:mt-0' : 'pt-4 sm:pt-7'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3 mb-3 sm:mb-4">
+              <h2 className="font-display text-[17px] sm:text-[22px] font-bold text-[var(--forest)]">
+                {activeSection === 'categories'
+                  ? 'Shop by Category'
+                  : 'What’s on your list?'}
               </h2>
               <button
                 type="button"
                 onClick={() => updateSelectedCategory('All')}
-                className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--primary)] hover:underline cursor-pointer"
+                className="min-h-[36px] inline-flex items-center gap-1 text-xs font-semibold text-[var(--primary)] hover:underline cursor-pointer"
               >
                 <span>{selectedCategory === 'All' ? 'Explore all' : 'Show all'}</span>
                 <ArrowRight className="w-3 h-3" />
               </button>
             </div>
 
-            <div className="grid grid-cols-4 lg:grid-cols-7 gap-x-3 gap-y-4 sm:gap-[19px]">
+            <div
+              className={
+                activeSection === 'categories'
+                  ? 'grid grid-cols-3 sm:grid-cols-4 lg:grid-cols-7 gap-2.5 sm:gap-[19px]'
+                  : 'flex sm:grid sm:grid-cols-4 lg:grid-cols-7 gap-2.5 sm:gap-[19px] overflow-x-auto no-scrollbar sm:overflow-visible snap-x snap-mandatory -mx-3.5 px-3.5 sm:mx-0 sm:px-0 py-0.5'
+              }
+            >
               {displayCategories.map((cat, idx) => {
                 const active = selectedCategory === cat;
                 const tintClass = CATEGORY_TINT_CLASSES[idx % 3];
@@ -1945,23 +2402,33 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                           getShopById(p.shopId)?.category.toLowerCase() ===
                           cat.toLowerCase()
                       ).length
-                  : cat === 'All'
-                    ? products.length
-                    : products.filter(
-                        (p) => p.category.toLowerCase() === cat.toLowerCase()
-                      ).length;
+                  : isMasterCatalogueMode
+                    ? cat === 'All'
+                      ? activeCatalogueItems.length
+                      : activeCatalogueItems.filter(
+                          (c) => c.category.toLowerCase() === cat.toLowerCase()
+                        ).length
+                    : cat === 'All'
+                      ? products.length
+                      : products.filter(
+                          (p) => p.category.toLowerCase() === cat.toLowerCase()
+                        ).length;
 
                 return (
                   <button
                     key={cat}
                     type="button"
                     onClick={() => updateSelectedCategory(cat)}
-                    className="group flex flex-col items-center text-center gap-2 min-w-0 cursor-pointer"
+                    className={`group flex flex-col items-center text-center gap-1.5 sm:gap-2 min-w-0 cursor-pointer ${
+                      activeSection === 'categories'
+                        ? 'w-full'
+                        : 'w-[76px] sm:w-auto shrink-0 snap-start'
+                    }`}
                   >
                     <div
-                      className={`w-full h-[84px] sm:h-[112px] rounded-[8px] flex items-center justify-center overflow-hidden transition-all duration-200 group-hover:-translate-y-0.5 ${tintClass} ${
+                      className={`w-full h-[74px] sm:h-[112px] rounded-xl sm:rounded-[8px] flex items-center justify-center overflow-hidden transition-all duration-200 ${tintClass} ${
                         active
-                          ? 'ring-2 ring-[var(--primary)] ring-offset-2'
+                          ? 'ring-2 ring-[var(--primary)] ring-offset-1'
                           : 'border border-[var(--border)]/50'
                       }`}
                     >
@@ -1970,18 +2437,22 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                         alt={cat === 'All' ? 'All Items' : cat}
                         loading="lazy"
                         referrerPolicy="no-referrer"
-                        className="w-[62px] h-[64px] sm:w-[88px] sm:h-[88px] rounded-[6px] object-cover shadow-2xs"
+                        className="w-[54px] h-[54px] sm:w-[88px] sm:h-[88px] rounded-lg object-cover shadow-2xs"
                       />
                     </div>
                     <div className="min-w-0 w-full">
                       <span
-                        className={`block text-[10px] sm:text-xs font-semibold leading-snug line-clamp-2 ${
+                        className={`block text-[11px] sm:text-xs font-semibold leading-snug line-clamp-2 ${
                           active ? 'text-[var(--primary)]' : 'text-[var(--foreground)]'
                         }`}
                       >
                         {cat === 'All' ? 'All Items' : cat}
                       </span>
-                      <span className="hidden sm:block text-[10px] text-[var(--muted-foreground)] tabular-nums mt-0.5">
+                      <span
+                        className={`${
+                          activeSection === 'categories' ? 'block' : 'hidden sm:block'
+                        } text-[10px] text-[var(--muted-foreground)] tabular-nums mt-0.5`}
+                      >
                         {count} items
                       </span>
                     </div>
@@ -1991,9 +2462,9 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
             </div>
           </section>
 
-          {/* 2-Column Pastel Promo Strip */}
-          {activeSection === 'discover' && (
-            <section className="page-width grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-5 my-7">
+          {/* 2-Column Pastel Promo Strip (Tablet/Desktop only to keep mobile feed clean) */}
+          {activeSection === 'discover' && !isSearching && (
+            <section className="page-width hidden sm:grid grid-cols-2 gap-5 my-7">
               {(isUsingLocalCatalog
                 ? [
                     {
@@ -2019,20 +2490,20 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                     {
                       eyebrow: 'Straight from the farm',
                       title: 'A little fresher. A lot better.',
-                      sub: 'Seasonal fruits & veggies, from local stores.',
+                      sub: 'Compare local shops on daily produce & greens.',
                       cta: 'Pick your favourites',
-                      cat: 'Groceries & Produce',
+                      cat: 'Fruits & Vegetables',
                       bg: 'bg-[var(--mint)]',
-                      img: GENERATED_ASSETS.productBasket,
+                      img: '/src/assets/images/prod_red_tomatoes_1795800273625.jpg',
                     },
                     {
                       eyebrow: 'Your everyday, sorted',
                       title: 'Small needs. Big convenience.',
-                      sub: 'Stock up on the essentials you love.',
-                      cta: 'Stock up now',
-                      cat: 'Spices & Pantry',
+                      sub: 'Compare prices on atta, rice, dals & pantry staples.',
+                      cta: 'Compare & shop',
+                      cat: 'Atta, Rice & Dal',
                       bg: 'bg-[var(--accent)]',
-                      img: GENERATED_ASSETS.productPantry,
+                      img: '/src/assets/images/prod_wheat_atta_rice_1795800272214.jpg',
                     },
                   ]
               ).map((promo) => (
@@ -2045,16 +2516,16 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                       .getElementById('discover-products-section')
                       ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                   }}
-                  className={`group rounded-[8px] min-h-[144px] sm:min-h-[146px] p-5 sm:p-6 relative overflow-hidden text-left border border-[var(--border)]/60 hover:border-[var(--primary)]/50 transition-all cursor-pointer ${promo.bg}`}
+                  className={`group rounded-[8px] min-h-[146px] p-6 pr-[148px] relative overflow-hidden text-left border border-[var(--border)]/60 hover:border-[var(--primary)]/50 transition-all cursor-pointer ${promo.bg}`}
                 >
-                  <div className="relative z-10 max-w-[66%] sm:max-w-[65%]">
-                    <span className="block text-[9px] sm:text-[10px] font-bold uppercase tracking-[1px] text-[var(--primary)]">
+                  <div className="relative z-10">
+                    <span className="block text-[10px] font-bold uppercase tracking-[1px] text-[var(--primary)]">
                       {promo.eyebrow}
                     </span>
-                    <h3 className="font-display text-base sm:text-[21px] font-bold text-[var(--forest)] mt-1 leading-snug">
+                    <h3 className="font-display text-[21px] font-bold text-[var(--forest)] mt-1 leading-snug">
                       {promo.title}
                     </h3>
-                    <p className="text-[10px] sm:text-xs text-[var(--muted-foreground)] mt-1">
+                    <p className="text-xs text-[var(--muted-foreground)] mt-1 leading-snug">
                       {promo.sub}
                     </p>
                     <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--primary)] mt-2.5 group-hover:underline">
@@ -2067,34 +2538,62 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                     alt={promo.title}
                     loading="lazy"
                     referrerPolicy="no-referrer"
-                    className="w-[94px] h-[88px] sm:w-[132px] sm:h-[118px] rounded-[10px] object-cover absolute -bottom-2 right-2 sm:right-3 shadow-sm group-hover:scale-[1.03] transition-transform"
+                    className="w-[132px] h-[118px] rounded-[10px] object-cover absolute -bottom-2 right-3 shadow-sm group-hover:scale-[1.03] transition-transform"
                   />
                 </button>
               ))}
             </section>
           )}
 
-          {/* Popular Products Grid (2-up Mobile -> 6-up Desktop matching reference) */}
-          {activeSection === 'discover' && (
+          {/* Popular Products Grid (shown on Discover & Categories) */}
+          {(activeSection === 'discover' || activeSection === 'categories') && (
             <section
               id="discover-products-section"
-              className="page-width mb-9 space-y-4"
+              className="page-width mb-7 sm:mb-9 space-y-3.5 sm:space-y-4"
             >
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h2 className="font-display text-[19px] sm:text-[22px] font-bold text-[var(--forest)] tracking-tight">
-                    {selectedCategory === 'All'
-                      ? 'Popular in your neighbourhood'
-                      : selectedCategory}
+                    {isSearching
+                      ? `Search results for “${activeSearchTerm}”`
+                      : selectedCategory === 'All'
+                        ? isMasterCatalogueMode
+                          ? 'Mohalla Mart Master Catalogue'
+                          : 'Popular in your neighbourhood'
+                        : selectedCategory}
                   </h2>
                   <p className="text-[11px] sm:text-xs text-[var(--muted-foreground)] mt-1 tabular-nums">
-                    {isUsingLocalCatalog
-                      ? `Everyday favourites · ${filteredLocalProducts.length} local items`
-                      : `Everyday favourites · ${filteredProducts.length} live items`}
+                    {isSearching
+                      ? `${
+                          isMasterCatalogueMode
+                            ? filteredCatalogueItems.length + filteredProducts.length
+                            : filteredProducts.length
+                        } matching ${
+                          (isMasterCatalogueMode
+                            ? filteredCatalogueItems.length + filteredProducts.length
+                            : filteredProducts.length) === 1
+                            ? 'product'
+                            : 'products'
+                        } found`
+                      : isUsingLocalCatalog
+                        ? `Everyday favourites · ${filteredLocalProducts.length} local items`
+                        : isMasterCatalogueMode
+                          ? `Compare shops on ${filteredCatalogueItems.length} curated catalogue essentials`
+                          : `Everyday favourites · ${filteredProducts.length} live items`}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {isAdminUser && onOpenAdminCatalogue && (
+                    <button
+                      type="button"
+                      onClick={onOpenAdminCatalogue}
+                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[var(--primary)] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-[8px] cursor-pointer"
+                    >
+                      <Package className="w-3.5 h-3.5" />
+                      <span>Manage Catalogue</span>
+                    </button>
+                  )}
                   <select
                     aria-label="Sort products"
                     value={sortBy}
@@ -2109,27 +2608,42 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                     }
                     className="min-h-[38px] px-3 py-1.5 text-xs font-medium text-[var(--foreground)] bg-white border border-[var(--border)] rounded-[8px] focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
                   >
-                    <option value="featured">Sort: Featured</option>
+                    <option value="featured">
+                      {isSearching ? 'Sort: Best Match' : 'Sort: Featured'}
+                    </option>
                     <option value="price_asc">Price: Low to High</option>
                     <option value="price_desc">Price: High to Low</option>
-                    <option value="stock_desc">In Stock First</option>
+                    <option value="stock_desc">Available in Shops First</option>
                   </select>
                   {products.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => void fetchAiRecommendations()}
+                      onClick={() => {
+                        setShowAiPicks((prev) => !prev);
+                        if (!aiRecs && !loadingRecs) {
+                          void fetchAiRecommendations();
+                        }
+                      }}
                       disabled={loadingRecs}
-                      className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[var(--forest)] bg-[var(--accent)] hover:bg-[var(--sunshine)] border border-[var(--border)] rounded-[8px] transition-colors cursor-pointer disabled:opacity-50"
+                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border rounded-[8px] transition-colors cursor-pointer disabled:opacity-50 ${
+                        showAiPicks
+                          ? 'bg-[var(--primary)] text-white border-[var(--primary)]'
+                          : 'text-[var(--forest)] bg-[var(--accent)] hover:bg-[var(--sunshine)] border-[var(--border)]'
+                      }`}
                     >
                       {loadingRecs ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
                       ) : (
-                        <Sparkles className="w-3.5 h-3.5 text-[var(--primary)]" />
+                        <Sparkles
+                          className={`w-3.5 h-3.5 ${
+                            showAiPicks ? 'text-[var(--sunshine)]' : 'text-[var(--primary)]'
+                          }`}
+                        />
                       )}
                       AI Picks
                     </button>
                   )}
-                  {onOpenLocalMarket && (
+                  {onOpenLocalMarket && !isSearching && (
                     <button
                       type="button"
                       onClick={() => onOpenLocalMarket()}
@@ -2142,13 +2656,203 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                 </div>
               </div>
 
-              {filteredProducts.length === 0 ? (
-                products.length === 0 ? (
+              {isAdminUser && !isMasterCatalogueMode && onOpenAdminCatalogue && (
+                <div className="rounded-[10px] border border-emerald-200 bg-emerald-50/70 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs text-emerald-950">
+                    Central Master Catalogue has 0 published items in Firestore right now. Sync all curated products to enable multi-vendor comparison across categories.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onOpenAdminCatalogue}
+                    className="min-h-[38px] px-3.5 py-1.5 text-xs font-semibold text-white bg-[var(--primary)] hover:bg-[var(--forest)] rounded-[8px] cursor-pointer"
+                  >
+                    Open &amp; Sync Master Catalogue
+                  </button>
+                </div>
+              )}
+
+              {/* Subcategory Pills when viewing a specific Master Catalogue category */}
+              {isMasterCatalogueMode && availableSubcategories.length > 1 && (
+                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
+                  {['All', ...availableSubcategories].map((sub) => {
+                    const active = selectedSubcategory === sub;
+                    return (
+                      <button
+                        key={sub}
+                        type="button"
+                        onClick={() => setSelectedSubcategory(sub)}
+                        className={`px-3 min-h-[34px] rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-[var(--primary)] text-white'
+                            : 'bg-[var(--muted)] text-[var(--foreground)] border border-[var(--border)] hover:border-[var(--primary)]'
+                        }`}
+                      >
+                        {sub === 'All' ? `All ${selectedCategory}` : sub}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {isMasterCatalogueMode ? (
+                filteredCatalogueItems.length === 0 && filteredProducts.length === 0 ? (
+                  <div className="p-8 sm:p-10 rounded-[10px] border border-[var(--border)] bg-white text-center space-y-3">
+                    <div className="w-11 h-11 rounded-[10px] bg-[var(--muted)] text-[var(--muted-foreground)] flex items-center justify-center mx-auto">
+                      <Search className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <h3 className="font-display text-base font-bold text-[var(--forest)]">
+                        No products found
+                      </h3>
+                      <p className="text-xs sm:text-sm text-[var(--muted-foreground)] max-w-md mx-auto">
+                        {isSearching
+                          ? `No products matched “${activeSearchTerm}”`
+                          : 'No catalogue products matched your selected filters.'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleClearSearch();
+                        updateSelectedCategory('All');
+                        setMaxDistanceKm(50);
+                      }}
+                      className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[var(--primary)] hover:bg-[var(--forest)] rounded-[8px] cursor-pointer"
+                    >
+                      Reset Filters
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-6">
+                    {filteredCatalogueItems.length > 0 && (
+                      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3 sm:gap-[15px]">
+                        {filteredCatalogueItems.map((catItem) => {
+                          const summary = catalogueOfferSummary[catItem.id] || {
+                            minPrice: null,
+                            shopCount: 0,
+                          };
+                          return (
+                            <CatalogueProductCard
+                              key={catItem.id}
+                              item={catItem}
+                              shopCount={summary.shopCount}
+                              minPrice={summary.minPrice}
+                              onCompare={() => setComparingCatalogueItem(catItem)}
+                            />
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {filteredProducts.length > 0 && (
+                      <div className="space-y-3 pt-2 border-t border-[var(--border)]/70">
+                        <div className="flex items-center justify-between gap-2">
+                          <h3 className="font-display text-sm sm:text-base font-bold text-[var(--forest)]">
+                            Direct Shop Listings
+                          </h3>
+                          <span className="text-xs text-[var(--muted-foreground)] tabular-nums">
+                            {filteredProducts.length}{' '}
+                            {filteredProducts.length === 1 ? 'listing' : 'listings'}
+                          </span>
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3 sm:gap-[15px]">
+                          {filteredProducts.map((product) => (
+                            <ProductCard
+                              key={product.id}
+                              product={product}
+                              qtyInCart={cartQtyMap[product.id] || 0}
+                              onAdd={() => void handleAddToCart(product)}
+                              onStep={(d) => void handleStepCart(product.id, d)}
+                              onClickVendor={() =>
+                                onSelectVendorId(resolveVendorIdForProduct(product))
+                              }
+                              onInspect={() => setActiveProduct(product)}
+                            />
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              ) : isSearching ? (
+                searchingDb && filteredProducts.length === 0 ? (
+                  <div className="p-10 rounded-[10px] border border-[var(--border)] bg-white text-center space-y-2.5">
+                    <Loader2 className="w-6 h-6 text-[var(--primary)] animate-spin mx-auto" />
+                    <p className="text-xs sm:text-sm text-[var(--muted-foreground)]">
+                      Searching available products in Firestore...
+                    </p>
+                  </div>
+                ) : filteredProducts.length === 0 ? (
+                  <div className="p-8 sm:p-10 rounded-[10px] border border-[var(--border)] bg-white text-center space-y-3">
+                    <div className="w-11 h-11 rounded-[10px] bg-[var(--muted)] text-[var(--muted-foreground)] flex items-center justify-center mx-auto">
+                      <Search className="w-5 h-5" />
+                    </div>
+                    <div className="space-y-1">
+                      <h3 className="font-display text-base font-bold text-[var(--forest)]">
+                        No products found
+                      </h3>
+                      <p className="text-xs sm:text-sm text-[var(--muted-foreground)] max-w-md mx-auto">
+                        We couldn&apos;t find any available in-stock products matching &ldquo;
+                        <span className="font-semibold text-[var(--forest)]">
+                          {activeSearchTerm}
+                        </span>
+                        &rdquo;
+                        {selectedCategory !== 'All' ? ` in ${selectedCategory}` : ''}.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleClearSearch}
+                        className="min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-[var(--primary)] hover:bg-[var(--forest)] rounded-[8px] cursor-pointer"
+                      >
+                        Clear Search
+                      </button>
+                      {(selectedCategory !== 'All' || maxDistanceKm < 50) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMaxDistanceKm(50);
+                            updateSelectedCategory('All');
+                          }}
+                          className="min-h-[42px] px-4 py-2 text-xs font-semibold text-[var(--forest)] bg-[var(--muted)] hover:bg-[var(--secondary)] border border-[var(--border)] rounded-[8px] cursor-pointer"
+                        >
+                          Show All Categories
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-6 gap-3 sm:gap-[15px]">
+                    {filteredProducts.map((product) => (
+                      <ProductCard
+                        key={product.id}
+                        product={product}
+                        qtyInCart={cartQtyMap[product.id] || 0}
+                        onAdd={() => void handleAddToCart(product)}
+                        onStep={(d) => void handleStepCart(product.id, d)}
+                        onClickVendor={() =>
+                          onSelectVendorId(resolveVendorIdForProduct(product))
+                        }
+                        onInspect={() => setActiveProduct(product)}
+                      />
+                    ))}
+                  </div>
+                )
+              ) : filteredProducts.length === 0 ? (
+                !productsLoaded || !catalogueLoaded ? (
+                  <div className="p-10 rounded-[10px] border border-[var(--border)] bg-white text-center space-y-2.5">
+                    <Loader2 className="w-6 h-6 text-[var(--primary)] animate-spin mx-auto" />
+                    <p className="text-xs sm:text-sm text-[var(--muted-foreground)]">
+                      Loading fresh neighbourhood products...
+                    </p>
+                  </div>
+                ) : products.length === 0 ? (
                   <div className="space-y-4">
                     {filteredLocalProducts.length === 0 ? (
                       <div className="p-8 rounded-[8px] border border-[var(--border)] bg-white text-center space-y-3">
                         <p className="text-sm text-[var(--muted-foreground)]">
-                          No local items matched &ldquo;{searchQuery}&rdquo;
+                          No items found
                           {selectedCategory !== 'All'
                             ? ` in ${selectedCategory}`
                             : ''}
@@ -2157,7 +2861,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            updateSearchValue('');
+                            handleClearSearch();
                             updateSelectedCategory('All');
                           }}
                           className="min-h-[42px] px-4 py-2 text-xs font-semibold text-white bg-[var(--primary)] hover:bg-[var(--forest)] rounded-[8px] cursor-pointer"
@@ -2184,7 +2888,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                     {isAdminUser && (
                       <div className="rounded-[8px] border border-[var(--border)] bg-[var(--muted)] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
                         <span className="text-xs text-[var(--muted-foreground)]">
-                          Admin action: sync the starter 6 shops &amp; products into Firestore.
+                          Admin action: sync starter shops &amp; vendor offers into Firestore.
                         </span>
                         <button
                           type="button"
@@ -2216,9 +2920,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                       onClick={() => {
                         setMaxDistanceKm(50);
                         updateSelectedCategory('All');
-                        updateSearchValue('');
-                        setAiSearchIds(null);
-                        setAiSearchSummary(null);
+                        handleClearSearch();
                       }}
                       className="min-h-[40px] px-4 py-2 text-xs font-semibold text-white bg-[var(--primary)] hover:bg-[var(--forest)] rounded-[8px] cursor-pointer"
                     >
@@ -2244,9 +2946,13 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                 </div>
               )}
 
-              {/* Personalized AI Recommendations Panel (when Firestore products exist) */}
+              {/* Personalized AI Recommendations Panel (collapsible on mobile, open on desktop or when toggled) */}
               {products.length > 0 && (
-                <div className="p-4 sm:p-5 rounded-[8px] border border-[var(--border)] bg-white space-y-3 mm-card-shadow">
+                <div
+                  className={`${
+                    showAiPicks ? 'block' : 'hidden md:block'
+                  } p-4 sm:p-5 rounded-xl border border-[var(--border)] bg-white space-y-3 mm-card-shadow`}
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2 text-xs sm:text-sm font-bold text-[var(--forest)]">
                       <Sparkles className="w-4 h-4 text-[var(--primary)]" />
@@ -2379,7 +3085,8 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
           )}
 
           {/* Good Shops. Great Neighbours. Section */}
-          <section className="page-width mb-9 space-y-4">
+          {activeSection !== 'categories' && (
+            <section className="page-width mb-9 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
                 <h2 className="font-display text-[19px] sm:text-[22px] font-bold text-[var(--forest)] tracking-tight">
@@ -2403,16 +3110,16 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 {activeSection === 'shops' && (
-                  <div className="relative">
+                  <div className="relative w-full sm:w-auto">
                     <Search className="w-3.5 h-3.5 text-[var(--muted-foreground)] absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       value={shopSearchQuery}
                       onChange={(e) => setShopSearchQuery(e.target.value)}
                       placeholder="Search shops or areas..."
-                      className="min-h-[38px] pl-8 pr-3 py-1.5 text-xs bg-[var(--muted)] border border-[var(--border)] rounded-[8px] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
+                      className="w-full sm:w-[210px] min-h-[42px] sm:min-h-[38px] pl-8 pr-3 py-1.5 text-xs sm:text-xs bg-[var(--muted)] border border-[var(--border)] rounded-[8px] focus:bg-white focus:outline-none focus:ring-2 focus:ring-[var(--primary)]"
                     />
                   </div>
                 )}
@@ -2617,11 +3324,12 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                 })}
               </div>
             )}
-          </section>
+            </section>
+          )}
 
-          {/* Reference Neighbourhood Community Banner */}
+          {/* Reference Neighbourhood Community Banner (Desktop/Tablet) */}
           {activeSection === 'discover' && (
-            <section className="page-width my-7">
+            <section className="page-width hidden sm:block my-7">
               <div className="rounded-[8px] bg-[var(--secondary)] border border-[var(--border)] p-6 sm:p-7 flex flex-wrap items-center gap-5 sm:gap-6">
                 <HeartHandshake
                   className="hidden sm:block w-10 h-10 text-[var(--primary)] shrink-0"
@@ -2660,9 +3368,9 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
             </section>
           )}
 
-          {/* Reference 3-Step Guide */}
+          {/* Reference 3-Step Guide (Desktop/Tablet) */}
           {activeSection === 'discover' && (
-            <section className="page-width pt-7 mt-8 border-t border-[var(--border)]">
+            <section className="page-width hidden sm:block pt-7 mt-8 border-t border-[var(--border)]">
               <h2 className="font-display text-[19px] sm:text-[22px] font-bold text-[var(--forest)] mb-5">
                 Your next shop, in three easy steps.
               </h2>
@@ -2704,279 +3412,59 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
         </div>
       )}
 
-      {/* Cart & Checkout Slide-over Drawer */}
-      {cartOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex justify-end">
-          <div className="w-full sm:max-w-md bg-white h-full border-l border-slate-200 flex flex-col shadow-2xl">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-emerald-50 text-[#0C831F] flex items-center justify-center">
-                  <ShoppingBag className="w-4 h-4" />
-                </div>
-                <h2 className="font-display text-base font-bold text-slate-900">
-                  Your Shopping Basket
-                </h2>
-              </div>
-              <div className="flex items-center gap-2">
-                {cartItems.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => void handleClearCart()}
-                    className="text-xs font-semibold text-slate-500 hover:text-red-700 px-2 py-1.5 rounded-lg cursor-pointer"
-                  >
-                    Clear all
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={onCloseCart}
-                  className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl cursor-pointer"
-                  aria-label="Close cart"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
+      {/* Dedicated Full-Screen Search Overlay (direct Firestore database search) */}
+      <SearchOverlay
+        isOpen={searchOverlayOpen}
+        onClose={() => setSearchOverlayOpen(false)}
+        query={searchQuery}
+        onQueryChange={updateSearchValue}
+        catalogueItems={activeCatalogueItems}
+        vendorProducts={vendorProducts}
+        vendors={vendors}
+        products={products}
+        productsLoaded={productsLoaded}
+        cartQtyMap={cartQtyMap}
+        onAddToCart={handleAddToCart}
+        onStepCart={handleStepCart}
+        onSelectVendor={(vid) => onSelectVendorId(vid)}
+        onInspectProduct={(prod) => setActiveProduct(prod)}
+        onInspectCatalogueItem={(catItem) => setComparingCatalogueItem(catItem)}
+      />
 
-            <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-5 bg-[#F7F9F8]">
-              {cartItems.length === 0 ? (
-                <div className="py-16 text-center space-y-3 text-sm text-slate-500">
-                  <div className="w-14 h-14 rounded-2xl bg-white border border-slate-200 flex items-center justify-center mx-auto">
-                    <ShoppingBag className="w-7 h-7 text-slate-300" />
-                  </div>
-                  <p className="font-medium text-slate-700">Your basket is empty.</p>
-                  <button
-                    type="button"
-                    onClick={onCloseCart}
-                    className="min-h-[42px] px-4 py-2 text-xs font-bold text-white bg-[#0C831F] rounded-xl cursor-pointer"
-                  >
-                    Start Shopping
-                  </button>
-                </div>
-              ) : (
-                <>
-                  <div className="space-y-3 p-4 rounded-2xl bg-white border border-slate-200/90 shadow-2xs">
-                    <div className="text-xs font-bold text-slate-900">
-                      Delivery Address &amp; Contact
-                    </div>
-                    <input
-                      type="text"
-                      value={checkoutAddress ?? privateInfo?.savedAddress ?? browseLocation.address ?? ''}
-                      onChange={(e) => setCheckoutAddress(e.target.value)}
-                      placeholder="Full delivery street address, flat/house no."
-                      className="w-full min-h-[42px] px-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    />
-                    <input
-                      type="tel"
-                      value={checkoutPhone ?? privateInfo?.phone ?? ''}
-                      onChange={(e) => setCheckoutPhone(e.target.value)}
-                      placeholder="Contact phone number"
-                      className="w-full min-h-[42px] px-3.5 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-600"
-                    />
-                  </div>
-
-                  {checkoutError && (
-                    <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
-                      {checkoutError}
-                    </div>
-                  )}
-
-                  {cartGroupedByVendor.map((group) => {
-                    const subtotal =
-                      Math.round(
-                        group.items.reduce((sum, item) => {
-                          const live = productMap[item.productId];
-                          const unitPrice = live ? live.price : item.price;
-                          return sum + unitPrice * item.quantity;
-                        }, 0) * 100
-                      ) / 100;
-                    const total = Math.round((subtotal + DELIVERY_FEE) * 100) / 100;
-                    const hasStockIssue = group.items.some((item) => {
-                      const live = productMap[item.productId];
-                      return (
-                        !live ||
-                        !live.isAvailable ||
-                        live.stock <= 0 ||
-                        item.quantity > live.stock
-                      );
-                    });
-
-                    return (
-                      <div
-                        key={group.vendorId}
-                        className="rounded-2xl border border-slate-200/90 bg-white p-4 space-y-3.5 shadow-2xs"
-                      >
-                        <div className="flex items-center justify-between pb-2.5 border-b border-slate-100">
-                          <div className="text-sm font-bold text-slate-900">
-                            {group.vendorName}
-                          </div>
-                          <span className="text-[11px] font-medium text-emerald-700">
-                            {group.items.length} {group.items.length === 1 ? 'item' : 'items'}
-                          </span>
-                        </div>
-
-                        <div className="space-y-3">
-                          {group.items.map((item) => {
-                            const liveProd = productMap[item.productId];
-                            const livePrice = liveProd ? liveProd.price : item.price;
-                            const liveName = liveProd ? liveProd.name : item.name;
-                            const liveUnit = liveProd ? liveProd.unit : item.unit;
-                            const priceChanged = Boolean(
-                              liveProd && liveProd.price !== item.price
-                            );
-                            const isUnavailable =
-                              !liveProd ||
-                              !liveProd.isAvailable ||
-                              liveProd.stock <= 0;
-                            const exceedsStock = Boolean(
-                              liveProd &&
-                                liveProd.isAvailable &&
-                                liveProd.stock > 0 &&
-                                item.quantity > liveProd.stock
-                            );
-                            const atMaxStock = Boolean(
-                              !liveProd ||
-                                !liveProd.isAvailable ||
-                                item.quantity >= liveProd.stock
-                            );
-
-                            return (
-                              <div
-                                key={item.productId}
-                                className="flex items-start justify-between gap-3"
-                              >
-                                <div className="flex items-start gap-2.5 min-w-0">
-                                  <img
-                                    src={item.imageUrl || GENERATED_ASSETS.productBasket}
-                                    alt={liveName}
-                                    referrerPolicy="no-referrer"
-                                    onError={(e) => {
-                                      e.currentTarget.src = GENERATED_ASSETS.productBasket;
-                                    }}
-                                    className="w-11 h-11 rounded-xl object-cover bg-slate-50 border border-slate-200 shrink-0"
-                                  />
-                                  <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-slate-900 truncate">
-                                      {liveName}
-                                    </div>
-                                    <div className="text-xs text-slate-500 tabular-nums mt-0.5">
-                                      {formatINR(livePrice)} / {liveUnit} ·{' '}
-                                      <span className="font-mono font-semibold text-slate-800">
-                                        {formatINR(livePrice * item.quantity)}
-                                      </span>
-                                    </div>
-                                    {priceChanged && (
-                                      <div className="text-[11px] text-amber-700 mt-0.5">
-                                        Live price updated (was {formatINR(item.price)})
-                                      </div>
-                                    )}
-                                    {isUnavailable && (
-                                      <div className="text-[11px] text-red-700 mt-0.5">
-                                        Out of stock — remove to continue
-                                      </div>
-                                    )}
-                                    {exceedsStock && liveProd && (
-                                      <div className="flex items-center gap-2 text-[11px] text-amber-700 mt-0.5">
-                                        <span>Only {liveProd.stock} left in stock</span>
-                                        <button
-                                          type="button"
-                                          onClick={() =>
-                                            void handleSetCartQuantity(
-                                              item.productId,
-                                              liveProd.stock
-                                            )
-                                          }
-                                          className="underline font-semibold cursor-pointer"
-                                        >
-                                          Adjust to {liveProd.stock}
-                                        </button>
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-                                <div className="flex items-center gap-1 shrink-0">
-                                  <div className="inline-flex items-center bg-[#0C831F] text-white rounded-lg">
-                                    <button
-                                      type="button"
-                                      onClick={() => void handleStepCart(item.productId, -1)}
-                                      className="w-7 h-7 flex items-center justify-center hover:bg-emerald-800 rounded-l-lg cursor-pointer"
-                                      aria-label="Decrease quantity"
-                                    >
-                                      <Minus className="w-3 h-3" />
-                                    </button>
-                                    <span className="text-xs font-mono font-bold w-6 text-center tabular-nums">
-                                      {item.quantity}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      disabled={atMaxStock}
-                                      onClick={() => void handleStepCart(item.productId, 1)}
-                                      className="w-7 h-7 flex items-center justify-center hover:bg-emerald-800 rounded-r-lg cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                                      aria-label="Increase quantity"
-                                    >
-                                      <Plus className="w-3 h-3" />
-                                    </button>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => void handleRemoveFromCart(item.productId)}
-                                    className="w-7 h-7 rounded-lg text-slate-400 hover:text-red-700 hover:bg-red-50 flex items-center justify-center cursor-pointer"
-                                    aria-label={`Remove ${liveName}`}
-                                    title="Remove item"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
-
-                        <div className="pt-3 border-t border-slate-100 text-xs space-y-1.5 tabular-nums">
-                          <div className="flex justify-between text-slate-600">
-                            <span>Item Total</span>
-                            <span className="font-mono">{formatINR(subtotal)}</span>
-                          </div>
-                          <div className="flex justify-between text-slate-600">
-                            <span>Neighbourhood Delivery</span>
-                            <span className="font-mono">{formatINR(DELIVERY_FEE)}</span>
-                          </div>
-                          <div className="flex justify-between text-sm font-bold text-slate-900 pt-1.5 border-t border-slate-100">
-                            <span>Grand Total</span>
-                            <span className="font-mono">{formatINR(total)}</span>
-                          </div>
-                        </div>
-
-                        {hasStockIssue && (
-                          <div className="text-[11px] text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
-                            Adjust or remove unavailable items above before placing this order.
-                          </div>
-                        )}
-
-                        <button
-                          type="button"
-                          disabled={placingVendorId === group.vendorId || hasStockIssue}
-                          onClick={() => void handleCheckoutVendor(group)}
-                          className="w-full min-h-[46px] py-2.5 px-4 text-xs sm:text-sm font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-                        >
-                          {placingVendorId === group.vendorId
-                            ? 'Verifying Stock & Creating Order...'
-                            : `Proceed to Pay ${formatINR(total)}`}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Mobile-First Firestore Cart & Checkout Drawer */}
+      <CartDrawer
+        isOpen={cartOpen}
+        onClose={onCloseCart}
+        firebaseUser={firebaseUser}
+        cartItems={cartItems}
+        cartGroupedByVendor={cartGroupedByVendor}
+        productMap={productMap}
+        vendorMap={vendorMap}
+        deliveryFee={DELIVERY_FEE}
+        defaultAddress={privateInfo?.savedAddress ?? browseLocation.address ?? ''}
+        defaultPhone={privateInfo?.phone ?? ''}
+        checkoutAddress={checkoutAddress}
+        checkoutPhone={checkoutPhone}
+        onCheckoutAddressChange={setCheckoutAddress}
+        onCheckoutPhoneChange={setCheckoutPhone}
+        checkoutError={checkoutError}
+        placingVendorId={placingVendorId}
+        onStepCart={handleStepCart}
+        onSetCartQuantity={handleSetCartQuantity}
+        onRemoveFromCart={handleRemoveFromCart}
+        onClearCart={handleClearCart}
+        onCheckoutVendor={handleCheckoutVendor}
+        onOpenAuth={onOpenAuth}
+        privateInfo={privateInfo}
+      />
 
       {/* Location Picker Modal */}
       {showLocationModal && (
         <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-2xl pb-safe">
+          <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-lg max-h-[92dvh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-2xl pb-safe">
+            <div className="sm:hidden pb-1 flex justify-center">
+              <span className="w-10 h-1 rounded-full bg-slate-200" />
+            </div>
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-bold text-slate-900">
                 Set Neighbourhood Location
@@ -2984,7 +3472,8 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
               <button
                 type="button"
                 onClick={() => setShowLocationModal(false)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+                aria-label="Close location picker"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -3001,7 +3490,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                 {locationApplyError}
               </div>
             )}
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setShowLocationModal(false)}
@@ -3028,8 +3517,11 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
         <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <form
             onSubmit={handleSubmitReview}
-            className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-md p-5 sm:p-6 space-y-4 shadow-2xl pb-safe"
+            className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-md max-h-[92dvh] overflow-y-auto p-5 sm:p-6 space-y-4 shadow-2xl pb-safe"
           >
+            <div className="sm:hidden pb-1 flex justify-center">
+              <span className="w-10 h-1 rounded-full bg-slate-200" />
+            </div>
             <div className="flex items-center justify-between">
               <h3 className="font-display text-base font-bold text-slate-900">
                 Review {reviewOrder.vendorName}
@@ -3037,7 +3529,8 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
               <button
                 type="button"
                 onClick={() => setReviewOrder(null)}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+                className="min-h-[44px] min-w-[44px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+                aria-label="Close review modal"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -3059,7 +3552,7 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
                     key={star}
                     type="button"
                     onClick={() => setReviewRating(star)}
-                    className="p-2 cursor-pointer"
+                    className="min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer rounded-xl hover:bg-amber-50"
                     aria-label={`Rate ${star} stars`}
                   >
                     <Star
@@ -3089,18 +3582,18 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
               />
             </div>
 
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-col-reverse sm:flex-row justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setReviewOrder(null)}
-                className="min-h-[42px] px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                className="min-h-[44px] px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={submittingReview}
-                className="min-h-[42px] px-5 py-2 text-xs font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50"
+                className="min-h-[44px] px-5 py-2 text-xs font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50"
               >
                 {submittingReview ? 'Submitting...' : 'Submit Review'}
               </button>
@@ -3120,6 +3613,34 @@ export const CustomerMarketplace: React.FC<CustomerMarketplaceProps> = ({
             setActiveProduct(null);
             onSelectVendorId(vid);
           }}
+        />
+      )}
+
+      {comparingCatalogueItem && (
+        <VendorComparisonModal
+          item={comparingCatalogueItem}
+          vendorProducts={vendorProducts}
+          vendors={vendors}
+          vendorRatingMap={vendorRatingMap}
+          reviews={reviews}
+          userCoords={activeCoords}
+          maxDistanceKm={maxDistanceKm}
+          cartItems={cartItems}
+          onClose={() => setComparingCatalogueItem(null)}
+          onChooseOffer={handleChooseVendorOffer}
+          onStepCart={handleStepCart}
+          onVisitVendor={(vid) => {
+            setComparingCatalogueItem(null);
+            onSelectVendorId(vid);
+          }}
+        />
+      )}
+
+      {cartConflict && (
+        <CartSwitchConflictModal
+          conflict={cartConflict}
+          onKeepCurrent={() => setCartConflict(null)}
+          onStartFresh={() => void handleConfirmSwitchShop()}
         />
       )}
     </>
@@ -3152,9 +3673,9 @@ const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-white border border-[var(--border)] rounded-t-3xl sm:rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl my-auto pb-safe"
+        className="bg-white border border-[var(--border)] rounded-t-3xl sm:rounded-2xl w-full max-w-lg max-h-[92dvh] overflow-y-auto shadow-2xl sm:my-auto pb-safe"
       >
-        <div className="relative h-56 sm:h-64 bg-[var(--muted)]">
+        <div className="relative h-52 sm:h-64 bg-[var(--muted)]">
           <img
             src={product.imageUrl || GENERATED_ASSETS.productBasket}
             alt={product.name}
@@ -3180,6 +3701,11 @@ const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
         <div className="p-5 sm:p-6 space-y-4">
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
+              {product.brand && (
+                <div className="text-xs font-semibold text-[var(--primary)] uppercase tracking-wide mb-0.5">
+                  {product.brand}
+                </div>
+              )}
               <h3 className="font-display text-lg sm:text-xl font-bold text-[var(--forest)] leading-snug">
                 {product.name}
               </h3>
@@ -3189,7 +3715,7 @@ const ProductDetailModal: React.FC<ProductDetailModalProps> = ({
                   <span className="text-red-600 font-semibold">Out of stock</span>
                 ) : (
                   <span className="text-[var(--primary)] font-semibold">
-                    {product.stock} in stock
+                    In stock ({product.stock} left)
                   </span>
                 )}
               </p>
@@ -3287,11 +3813,11 @@ const ProductCard: React.FC<ProductCardProps> = ({
   const outOfStock = !product.isAvailable || product.stock <= 0;
 
   return (
-    <article className="bg-[var(--card)] rounded-[8px] border border-[var(--border)] mm-card-shadow hover:border-[var(--primary)] hover:-translate-y-0.5 transition-all duration-200 p-2.5 sm:p-3 flex flex-col h-full min-w-0 relative">
+    <article className="bg-[var(--card)] rounded-xl sm:rounded-[10px] border border-[var(--border)] mm-card-shadow hover:border-[var(--primary)] transition-all duration-200 p-2.5 sm:p-3 flex flex-col h-full min-w-0 relative">
       <button
         type="button"
         onClick={onInspect}
-        className="w-full h-[128px] sm:h-[135px] rounded-[6px] bg-[var(--muted)] overflow-hidden relative text-left cursor-pointer block"
+        className="w-full aspect-square sm:aspect-[4/3] rounded-lg bg-[var(--muted)] overflow-hidden relative text-left cursor-pointer block"
         aria-label={`View details for ${product.name}`}
       >
         <img
@@ -3302,33 +3828,46 @@ const ProductCard: React.FC<ProductCardProps> = ({
           onError={(e) => {
             e.currentTarget.src = GENERATED_ASSETS.productBasket;
           }}
-          className={`w-full h-full object-cover ${outOfStock ? 'grayscale opacity-65' : ''}`}
+          className={`w-full h-full object-cover transition-transform duration-200 ${
+            outOfStock ? 'grayscale opacity-65' : 'hover:scale-[1.03]'
+          }`}
         />
+        {outOfStock && (
+          <div className="absolute inset-0 bg-[var(--forest)]/40 flex items-center justify-center p-2">
+            <span className="px-2 py-1 rounded-md bg-[var(--forest)] text-white text-[10px] font-semibold">
+              Out of Stock
+            </span>
+          </div>
+        )}
       </button>
 
-      <div className="flex items-center justify-between gap-1.5 text-[10px] text-[var(--muted-foreground)] mt-2 mb-1 min-w-0">
+      <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--muted-foreground)] mt-2 mb-0.5 min-w-0">
         {onClickVendor ? (
           <button
             type="button"
             onClick={onClickVendor}
-            className="inline-flex items-center gap-1 truncate text-[var(--muted-foreground)] hover:text-[var(--primary)] font-medium text-left cursor-pointer"
+            className="inline-flex items-center gap-1 truncate text-[var(--muted-foreground)] hover:text-[var(--primary)] font-medium text-left cursor-pointer min-w-0"
           >
             <Store className="w-3 h-3 shrink-0 text-[var(--primary)]" />
-            <span className="truncate">{product.vendorName}</span>
+            <span className="truncate">{product.brand || product.vendorName}</span>
           </button>
         ) : (
-          <span className="truncate">{product.category}</span>
+          <span className="truncate">{product.brand || product.category}</span>
         )}
         <span
-          className={`shrink-0 tabular-nums ${
+          className={`shrink-0 tabular-nums font-medium ${
             outOfStock
               ? 'text-red-600 font-semibold'
               : product.stock <= 5
-                ? 'text-amber-700 font-medium'
-                : ''
+                ? 'text-amber-700'
+                : 'text-[var(--primary)]'
           }`}
         >
-          {outOfStock ? 'Out' : `${product.stock} left`}
+          {outOfStock
+            ? 'Out'
+            : product.stock <= 5
+              ? `${product.stock} left`
+              : 'In stock'}
         </span>
       </div>
 
@@ -3337,12 +3876,12 @@ const ProductCard: React.FC<ProductCardProps> = ({
         onClick={onInspect}
         className="text-left cursor-pointer group"
       >
-        <h3 className="font-display text-xs font-semibold text-[var(--foreground)] group-hover:text-[var(--primary)] line-clamp-2 min-h-[34px] leading-[1.45]">
+        <h3 className="font-display text-[13px] sm:text-xs font-semibold text-[var(--forest)] group-hover:text-[var(--primary)] line-clamp-2 min-h-[35px] leading-[1.35]">
           {product.name}
         </h3>
       </button>
 
-      <p className="text-[10px] sm:text-[11px] text-[var(--muted-foreground)] mt-0.5 truncate">
+      <p className="text-[11px] text-[var(--muted-foreground)] mt-0.5 truncate">
         {product.unit}
       </p>
 
@@ -3350,38 +3889,38 @@ const ProductCard: React.FC<ProductCardProps> = ({
         <p
           onClick={onInspect}
           title={product.description}
-          className="text-[10px] sm:text-[11px] text-[var(--muted-foreground)]/90 mt-1 line-clamp-2 leading-snug cursor-pointer"
+          className="hidden sm:line-clamp-1 text-[11px] text-[var(--muted-foreground)]/90 mt-1 leading-snug cursor-pointer"
         >
           {product.description}
         </p>
       )}
 
-      <div className="flex items-center justify-between gap-1.5 mt-auto pt-3">
-        <strong className="font-display text-sm font-bold text-[var(--forest)] tabular-nums min-w-0">
+      <div className="flex items-center justify-between gap-1.5 mt-auto pt-2.5">
+        <strong className="font-display text-sm font-bold text-[var(--forest)] tabular-nums min-w-0 truncate">
           {formatINR(product.price)}
         </strong>
 
         {qtyInCart > 0 ? (
-          <div className="inline-flex items-center border border-[var(--primary)] bg-[var(--secondary)] text-[var(--primary)] rounded-[5px] h-[36px] sm:h-[32px] shrink-0 overflow-hidden">
+          <div className="inline-flex items-center border border-[var(--primary)] bg-[var(--primary)] text-white rounded-lg h-[34px] shrink-0 overflow-hidden">
             <button
               type="button"
               onClick={() => onStep(-1)}
-              className="w-[28px] h-full flex items-center justify-center hover:bg-[var(--primary)] hover:text-white cursor-pointer transition-colors"
+              className="w-[26px] h-full flex items-center justify-center hover:bg-[var(--forest)] cursor-pointer transition-colors"
               aria-label="Remove one"
             >
-              <Minus className="w-3.5 h-3.5" />
+              <Minus className="w-3 h-3" />
             </button>
-            <span className="w-[22px] text-center text-xs font-bold tabular-nums text-[var(--forest)]">
+            <span className="w-[20px] text-center text-xs font-bold tabular-nums">
               {qtyInCart}
             </span>
             <button
               type="button"
               disabled={outOfStock || qtyInCart >= Math.min(50, product.stock)}
               onClick={() => onStep(1)}
-              className="w-[28px] h-full flex items-center justify-center hover:bg-[var(--primary)] hover:text-white cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+              className="w-[26px] h-full flex items-center justify-center hover:bg-[var(--forest)] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
               aria-label="Add one"
             >
-              <Plus className="w-3.5 h-3.5" />
+              <Plus className="w-3 h-3" />
             </button>
           </div>
         ) : (
@@ -3389,13 +3928,182 @@ const ProductCard: React.FC<ProductCardProps> = ({
             type="button"
             disabled={outOfStock}
             onClick={onAdd}
-            className="min-h-[36px] sm:min-h-[32px] inline-flex items-center justify-center gap-1 px-3 rounded-[5px] border border-[var(--primary)] bg-[var(--secondary)] text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:bg-[var(--muted)] disabled:border-[var(--border)] disabled:text-[var(--muted-foreground)] disabled:cursor-not-allowed"
+            className="min-h-[34px] inline-flex items-center justify-center px-3 rounded-lg border border-[var(--primary)] bg-[var(--secondary)] text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:bg-[var(--muted)] disabled:border-[var(--border)] disabled:text-[var(--muted-foreground)] disabled:cursor-not-allowed"
           >
             <span>{outOfStock ? 'Sold out' : 'ADD'}</span>
-            {!outOfStock && <Plus className="w-3 h-3" />}
           </button>
         )}
       </div>
     </article>
   );
 };
+
+interface CatalogueProductCardProps {
+  item: CatalogueItem;
+  shopCount: number;
+  minPrice: number | null;
+  onCompare: () => void;
+}
+
+const CatalogueProductCard: React.FC<CatalogueProductCardProps> = ({
+  item,
+  shopCount,
+  minPrice,
+  onCompare,
+}) => {
+  const unavailable = shopCount === 0;
+
+  return (
+    <article className="bg-[var(--card)] rounded-xl sm:rounded-[10px] border border-[var(--border)] mm-card-shadow hover:border-[var(--primary)] transition-all duration-200 p-2.5 sm:p-3 flex flex-col h-full min-w-0 relative">
+      <button
+        type="button"
+        onClick={onCompare}
+        className="w-full aspect-square sm:aspect-[4/3] rounded-lg bg-[var(--muted)] overflow-hidden relative text-left cursor-pointer block p-2"
+        aria-label={`Compare shops for ${item.name}`}
+      >
+        <img
+          src={item.imageUrl || GENERATED_ASSETS.productBasket}
+          alt={item.name}
+          loading="lazy"
+          referrerPolicy="no-referrer"
+          onError={(e) => {
+            e.currentTarget.src = GENERATED_ASSETS.productBasket;
+          }}
+          className={`w-full h-full object-contain rounded-md transition-transform duration-200 ${
+            unavailable ? 'grayscale opacity-65' : 'hover:scale-[1.03]'
+          }`}
+        />
+        <span
+          className={`absolute top-2 right-2 px-1.5 py-0.5 rounded-md text-[10px] font-bold shadow-2xs tabular-nums ${
+            unavailable
+              ? 'bg-slate-800/80 text-white'
+              : 'bg-[var(--primary)] text-white'
+          }`}
+        >
+          {unavailable
+            ? 'No nearby shop'
+            : `${shopCount} ${shopCount === 1 ? 'Shop' : 'Shops'}`}
+        </span>
+      </button>
+
+      <div className="flex items-center justify-between gap-1 text-[10px] text-[var(--muted-foreground)] mt-2 mb-0.5 min-w-0">
+        <span className="truncate font-semibold text-[var(--primary)]">
+          {item.category}
+        </span>
+        <span className="shrink-0 truncate text-[10px] text-slate-500">
+          {item.brand || item.subcategory}
+        </span>
+      </div>
+
+      <button
+        type="button"
+        onClick={onCompare}
+        className="text-left cursor-pointer group"
+      >
+        <h3 className="font-display text-[13px] sm:text-xs font-semibold text-[var(--forest)] group-hover:text-[var(--primary)] line-clamp-2 min-h-[35px] leading-[1.35]">
+          {item.name}
+        </h3>
+      </button>
+
+      <p className="text-[11px] text-[var(--muted-foreground)] mt-0.5 truncate">
+        {item.unit}
+      </p>
+
+      <div className="flex items-center justify-between gap-1.5 mt-auto pt-2.5">
+        {minPrice !== null ? (
+          <strong className="font-display text-sm font-bold text-[var(--forest)] tabular-nums min-w-0 truncate">
+            From {formatINR(minPrice)}
+          </strong>
+        ) : (
+          <span className="text-[11px] font-medium text-slate-500">
+            Not listed yet
+          </span>
+        )}
+
+        <button
+          type="button"
+          onClick={onCompare}
+          className="min-h-[34px] inline-flex items-center justify-center gap-1 px-2.5 rounded-lg border border-[var(--primary)] bg-[var(--secondary)] text-[var(--primary)] hover:bg-[var(--primary)] hover:text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <span>{unavailable ? 'Details' : 'Compare'}</span>
+        </button>
+      </div>
+    </article>
+  );
+};
+
+interface CartSwitchConflictModalProps {
+  conflict: {
+    currentVendorName: string;
+    currentCount: number;
+    nextVendorName: string;
+    nextItem: CartItem;
+  };
+  onKeepCurrent: () => void;
+  onStartFresh: () => void;
+}
+
+const CartSwitchConflictModal: React.FC<CartSwitchConflictModalProps> = ({
+  conflict,
+  onKeepCurrent,
+  onStartFresh,
+}) => (
+  <div
+    className="fixed inset-0 z-[60] bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+    role="dialog"
+    aria-modal="true"
+    aria-label="Replace items in basket"
+  >
+    <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-md p-5 sm:p-6 space-y-4 shadow-2xl pb-safe">
+      <div className="flex items-start justify-between gap-3">
+        <div className="flex items-center gap-2.5">
+          <span className="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center shrink-0">
+            <ShoppingBag className="w-5 h-5" />
+          </span>
+          <div>
+            <h3 className="font-display text-base font-bold text-slate-900">
+              Switch Shop in Your Basket?
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              One shop per order is supported
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={onKeepCurrent}
+          aria-label="Close"
+          className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+        >
+          <X className="w-5 h-5" />
+        </button>
+      </div>
+
+      <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+        Your basket currently has <strong>{conflict.currentCount}</strong>{' '}
+        {conflict.currentCount === 1 ? 'item' : 'items'} from{' '}
+        <strong>{conflict.currentVendorName}</strong>. Start a fresh basket with{' '}
+        <strong>{conflict.nextVendorName}</strong> to add{' '}
+        <strong>{conflict.nextItem.name}</strong>?
+      </p>
+
+      <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+        <button
+          type="button"
+          onClick={onKeepCurrent}
+          className="flex-1 min-h-[44px] px-4 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+        >
+          Keep {conflict.currentVendorName} Basket
+        </button>
+        <button
+          type="button"
+          onClick={onStartFresh}
+          className="flex-1 min-h-[44px] px-4 py-2 text-xs sm:text-sm font-bold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer"
+        >
+          Start Fresh with {conflict.nextVendorName}
+        </button>
+      </div>
+    </div>
+  </div>
+);
+

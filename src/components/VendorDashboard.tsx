@@ -21,6 +21,8 @@ import {
   Clock,
   MapPin,
   ShieldAlert,
+  Search,
+  Tag,
 } from 'lucide-react';
 import {
   deleteDoc,
@@ -49,12 +51,15 @@ import {
 } from '../lib/geo';
 import { seedVendorCatalog } from '../lib/seedMarketplace';
 import { safeParseJsonResponse } from '../lib/http';
+import { searchCatalogueProducts } from '../lib/productSearch';
 import {
   FIELD_LIMITS,
   MARKET_CATEGORIES,
+  type CatalogueItem,
   type Order,
   type Product,
   type UserProfile,
+  type VendorProduct,
   type VendorShop,
 } from '../types/marketplace';
 import { LocationPicker } from './MapsView';
@@ -63,6 +68,8 @@ interface VendorDashboardProps {
   firebaseUser: User;
   profile: UserProfile;
   myVendor: VendorShop | null;
+  catalogueItems: CatalogueItem[];
+  myVendorOffers: VendorProduct[];
   myProducts: Product[];
   vendorOrders: Order[];
   availableDrivers: UserProfile[];
@@ -72,13 +79,16 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
   firebaseUser,
   profile,
   myVendor,
+  catalogueItems,
+  myVendorOffers,
   myProducts,
   vendorOrders,
   availableDrivers,
 }) => {
+  const totalSkuCount = myVendorOffers.length + myProducts.length;
   const [tab, setTab] = useState<'orders' | 'catalog' | 'shop' | 'analytics'>(
     myVendor
-      ? myProducts.length === 0 && vendorOrders.length === 0
+      ? totalSkuCount === 0 && vendorOrders.length === 0
         ? 'catalog'
         : 'orders'
       : 'shop'
@@ -91,12 +101,12 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
   useEffect(() => {
     if (myVendor && !userPickedTab) {
       setTab(
-        myProducts.length === 0 && vendorOrders.length === 0
+        totalSkuCount === 0 && vendorOrders.length === 0
           ? 'catalog'
           : 'orders'
       );
     }
-  }, [myVendor, myProducts.length, vendorOrders.length, userPickedTab]);
+  }, [myVendor, totalSkuCount, vendorOrders.length, userPickedTab]);
 
   // Shop form state
   const [shopName, setShopName] = useState(myVendor?.shopName || '');
@@ -122,6 +132,14 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
     myVendor?.imageUrl || GENERATED_ASSETS.shopGreens
   );
   const [shopIsOpen, setShopIsOpen] = useState(myVendor?.isOpen ?? true);
+  const [shopDeliveryFee, setShopDeliveryFee] = useState(
+    myVendor?.deliveryFee !== undefined ? String(myVendor.deliveryFee) : '20'
+  );
+  const [shopEstimatedMins, setShopEstimatedMins] = useState(
+    myVendor?.estimatedDeliveryMins !== undefined
+      ? String(myVendor.estimatedDeliveryMins)
+      : ''
+  );
   const [savingShop, setSavingShop] = useState(false);
   const [shopError, setShopError] = useState<string | null>(null);
 
@@ -136,12 +154,38 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
     setShopLng(myVendor.lng);
     setShopImageUrl(myVendor.imageUrl || GENERATED_ASSETS.shopGreens);
     setShopIsOpen(myVendor.isOpen);
+    setShopDeliveryFee(
+      myVendor.deliveryFee !== undefined ? String(myVendor.deliveryFee) : '20'
+    );
+    setShopEstimatedMins(
+      myVendor.estimatedDeliveryMins !== undefined
+        ? String(myVendor.estimatedDeliveryMins)
+        : ''
+    );
   }, [myVendor]);
 
-  // Product modal state
+  // Master Catalogue Picker + Vendor Offer Modal state
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerSearch, setPickerSearch] = useState('');
+  const [pickerCategory, setPickerCategory] = useState<string>('All');
+  const [offerModalOpen, setOfferModalOpen] = useState(false);
+  const [selectedCatalogueItem, setSelectedCatalogueItem] =
+    useState<CatalogueItem | null>(null);
+  const [editingOffer, setEditingOffer] = useState<VendorProduct | null>(null);
+  const [offerPrice, setOfferPrice] = useState('60');
+  const [offerStock, setOfferStock] = useState('25');
+  const [offerAvailable, setOfferAvailable] = useState(true);
+  const [savingOffer, setSavingOffer] = useState(false);
+  const [offerError, setOfferError] = useState<string | null>(null);
+  const [offerSearchFilter, setOfferSearchFilter] = useState('');
+  const [confirmDeleteOfferId, setConfirmDeleteOfferId] = useState<string | null>(null);
+
+  // Legacy Product modal state (preserved solely for editing/deleting legacy /products)
   const [productModalOpen, setProductModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<Product | null>(null);
   const [pName, setPName] = useState('');
+  const [pBrand, setPBrand] = useState('');
+  const [pKeywords, setPKeywords] = useState('');
   const [pCategory, setPCategory] = useState<string>(MARKET_CATEGORIES[0]);
   const [pPrice, setPPrice] = useState('120');
   const [pUnit, setPUnit] = useState('500g');
@@ -173,6 +217,71 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
   const [orderError, setOrderError] = useState<string | null>(null);
 
   const driverOptions = useMemo(() => [...availableDrivers], [availableDrivers]);
+
+  const activeCatalogueItems = useMemo(
+    () => catalogueItems.filter((c) => c.isActive !== false),
+    [catalogueItems]
+  );
+
+  const catalogueById = useMemo(() => {
+    const map = new Map<string, CatalogueItem>();
+    for (const item of catalogueItems) {
+      map.set(item.id, item);
+    }
+    return map;
+  }, [catalogueItems]);
+
+  const offerByCatalogueId = useMemo(() => {
+    const map = new Map<string, VendorProduct>();
+    for (const offer of myVendorOffers) {
+      map.set(offer.catalogueId, offer);
+    }
+    return map;
+  }, [myVendorOffers]);
+
+  const pickerFilteredItems = useMemo(() => {
+    const term = pickerSearch.trim();
+    if (term) {
+      return searchCatalogueProducts(activeCatalogueItems, term, {
+        category: pickerCategory,
+      });
+    }
+    return activeCatalogueItems.filter(
+      (c) => pickerCategory === 'All' || c.category === pickerCategory
+    );
+  }, [activeCatalogueItems, pickerSearch, pickerCategory]);
+
+  const joinedOffers = useMemo(() => {
+    const getMillis = (ts: unknown): number => {
+      if (ts && typeof ts === 'object' && 'toMillis' in ts) {
+        return (ts as { toMillis: () => number }).toMillis();
+      }
+      return 0;
+    };
+    const rows = myVendorOffers
+      .map((offer) => ({
+        offer,
+        catalogue: catalogueById.get(offer.catalogueId) || null,
+      }))
+      .sort(
+        (a, b) =>
+          getMillis(b.offer.updatedAt || b.offer.createdAt) -
+          getMillis(a.offer.updatedAt || a.offer.createdAt)
+      );
+
+    const q = offerSearchFilter.trim().toLowerCase();
+    return rows.filter(({ offer, catalogue }) => {
+      if (
+        catalogCategoryFilter !== 'All' &&
+        catalogue?.category !== catalogCategoryFilter
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      const hay = `${catalogue?.name || offer.catalogueId} ${catalogue?.brand || ''} ${catalogue?.category || ''} ${catalogue?.subcategory || ''}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [myVendorOffers, catalogueById, catalogCategoryFilter, offerSearchFilter]);
 
   const sortedMyProducts = useMemo(() => {
     const getMillis = (ts: unknown): number => {
@@ -236,7 +345,31 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
     const actionNeededCount = vendorOrders.filter(
       (o) => o.status === 'placed' || o.status === 'accepted'
     ).length;
-    const lowStockProducts = myProducts.filter((p) => p.stock <= 5);
+    const lowStockOffers = myVendorOffers
+      .filter((o) => o.stock <= 5)
+      .map((o) => {
+        const cat = catalogueById.get(o.catalogueId);
+        return {
+          id: o.id,
+          name: cat?.name || o.catalogueId,
+          stock: o.stock,
+          unit: cat?.unit || '',
+          kind: 'offer' as const,
+          offer: o,
+          catalogue: cat || null,
+        };
+      });
+    const lowStockLegacy = myProducts
+      .filter((p) => p.stock <= 5)
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        stock: p.stock,
+        unit: p.unit,
+        kind: 'legacy' as const,
+        product: p,
+      }));
+    const lowStockProducts = [...lowStockOffers, ...lowStockLegacy];
 
     const productSales: Record<
       string,
@@ -287,11 +420,16 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
     ];
 
     const categoryInventory = MARKET_CATEGORIES.map((cat) => {
-      const items = myProducts.filter((p) => p.category === cat);
+      const legacyItems = myProducts.filter((p) => p.category === cat);
+      const catOffers = myVendorOffers.filter(
+        (o) => catalogueById.get(o.catalogueId)?.category === cat
+      );
       return {
         category: cat,
-        count: items.length,
-        totalStock: items.reduce((sum, p) => sum + p.stock, 0),
+        count: catOffers.length + legacyItems.length,
+        totalStock:
+          catOffers.reduce((sum, o) => sum + o.stock, 0) +
+          legacyItems.reduce((sum, p) => sum + p.stock, 0),
       };
     }).filter((c) => c.count > 0);
 
@@ -308,7 +446,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
       stageCounts,
       categoryInventory,
     };
-  }, [vendorOrders, myProducts]);
+  }, [vendorOrders, myProducts, myVendorOffers, catalogueById]);
 
   const handleSeedSampleCatalog = async () => {
     setSeedingSample(true);
@@ -349,6 +487,23 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
       return;
     }
 
+    const feeNum = shopDeliveryFee.trim() === '' ? 20 : Number(shopDeliveryFee);
+    if (!Number.isFinite(feeNum) || feeNum < 0 || feeNum > 500) {
+      setShopError('Delivery fee must be between ₹0 and ₹500.');
+      return;
+    }
+
+    const etaRaw = shopEstimatedMins.trim();
+    let etaNum: number | undefined;
+    if (etaRaw !== '') {
+      const parsedEta = Number(etaRaw);
+      if (!Number.isInteger(parsedEta) || parsedEta < 5 || parsedEta > 240) {
+        setShopError('Estimated delivery time must be a whole number between 5 and 240 minutes.');
+        return;
+      }
+      etaNum = parsedEta;
+    }
+
     setSavingShop(true);
     setShopError(null);
     setShopSuccess(null);
@@ -369,7 +524,10 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
           lng: shopLng,
           imageUrl: cleanShopImageUrl,
           isOpen: shopIsOpen,
+          isActive: true,
           deliveryRadiusKm: 10,
+          deliveryFee: Math.round(feeNum * 100) / 100,
+          ...(etaNum !== undefined ? { estimatedDeliveryMins: etaNum } : {}),
           updatedAt: serverTimestamp(),
         }).catch((err) =>
           handleFirestoreError(err, OperationType.UPDATE, `vendors/${vendorId}`)
@@ -387,7 +545,10 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
           lng: shopLng,
           imageUrl: cleanShopImageUrl,
           isOpen: shopIsOpen,
+          isActive: true,
           deliveryRadiusKm: 10,
+          deliveryFee: Math.round(feeNum * 100) / 100,
+          ...(etaNum !== undefined ? { estimatedDeliveryMins: etaNum } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }).catch((err) =>
@@ -402,6 +563,215 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
       setShopError(err instanceof Error ? err.message : 'Failed to save shop.');
     } finally {
       setSavingShop(false);
+    }
+  };
+
+  const openOfferEditor = (
+    catalogueItem: CatalogueItem,
+    existing?: VendorProduct | null
+  ) => {
+    setOfferError(null);
+    setSelectedCatalogueItem(catalogueItem);
+    setEditingOffer(existing || null);
+    setOfferPrice(existing ? String(existing.price) : '60');
+    setOfferStock(existing ? String(existing.stock) : '25');
+    setOfferAvailable(existing ? existing.isAvailable : true);
+    setOfferModalOpen(true);
+  };
+
+  const handleSaveOffer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCatalogueItem) return;
+
+    const priceNum = Number(offerPrice);
+    const stockRaw = Number(offerStock);
+    const stockNum = Math.floor(stockRaw);
+
+    if (!Number.isFinite(priceNum) || priceNum <= 0 || priceNum > 1000000) {
+      setOfferError('Please enter a valid selling price between ₹0.01 and ₹10,00,000.');
+      return;
+    }
+    if (
+      !Number.isFinite(stockRaw) ||
+      !Number.isInteger(stockRaw) ||
+      stockNum < 0 ||
+      stockNum > 100000
+    ) {
+      setOfferError('Please enter a whole-number stock quantity between 0 and 1,00,000.');
+      return;
+    }
+    if (editingOffer && editingOffer.vendorOwnerId !== firebaseUser.uid) {
+      setOfferError('You can only edit offers belonging to your own shop.');
+      return;
+    }
+
+    setSavingOffer(true);
+    setOfferError(null);
+    setCatalogError(null);
+    setCatalogSuccess(null);
+
+    try {
+      const resolvedVendorId = myVendor?.id || makeId('shop');
+      const resolvedVendorName = (
+        myVendor?.shopName ||
+        (profile.displayName
+          ? `${profile.displayName}'s Store`
+          : 'My Neighbourhood Store')
+      ).slice(0, FIELD_LIMITS.SHOP_NAME_MAX);
+
+      const cleanPrice = Math.round(priceNum * 100) / 100;
+
+      if (editingOffer) {
+        await updateDoc(doc(db, 'vendorProducts', editingOffer.id), {
+          vendorName: resolvedVendorName,
+          price: cleanPrice,
+          stock: stockNum,
+          isAvailable: offerAvailable,
+          updatedAt: serverTimestamp(),
+        }).catch((err) =>
+          handleFirestoreError(
+            err,
+            OperationType.UPDATE,
+            `vendorProducts/${editingOffer.id}`
+          )
+        );
+        setCatalogSuccess(
+          `Updated "${selectedCatalogueItem.name}" offer (₹${cleanPrice}, stock: ${stockNum}).`
+        );
+      } else {
+        const offerId = `vp_${resolvedVendorId}__${selectedCatalogueItem.id}`.slice(
+          0,
+          128
+        );
+        const batch = writeBatch(db);
+        if (!myVendor) {
+          batch.set(doc(db, 'vendors', resolvedVendorId), {
+            id: resolvedVendorId,
+            ownerId: firebaseUser.uid,
+            shopName: resolvedVendorName,
+            category: selectedCatalogueItem.category,
+            description:
+              'Local neighbourhood storefront on Mohalla Mart offering fresh everyday essentials.',
+            address: (shopAddress.trim() || 'Shop 12, Main Market Lane').slice(0, 250),
+            neighborhood: (
+              profile.neighborhood || DEFAULT_CENTER.neighborhood
+            ).slice(0, FIELD_LIMITS.NEIGHBORHOOD_MAX),
+            lat: profile.lat ?? DEFAULT_CENTER.lat,
+            lng: profile.lng ?? DEFAULT_CENTER.lng,
+            imageUrl: GENERATED_ASSETS.shopGreens,
+            isOpen: true,
+            isActive: true,
+            deliveryRadiusKm: 10,
+            deliveryFee: 20,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        batch.set(doc(db, 'vendorProducts', offerId), {
+          id: offerId,
+          catalogueId: selectedCatalogueItem.id,
+          vendorId: resolvedVendorId,
+          vendorOwnerId: firebaseUser.uid,
+          vendorName: resolvedVendorName,
+          price: cleanPrice,
+          stock: stockNum,
+          isAvailable: offerAvailable,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        await batch
+          .commit()
+          .catch((err) =>
+            handleFirestoreError(err, OperationType.CREATE, `vendorProducts/${offerId}`)
+          );
+        setCatalogSuccess(
+          `Added "${selectedCatalogueItem.name}" to your shop at ₹${cleanPrice}. Customers can now compare and order from your store.`
+        );
+      }
+
+      setOfferModalOpen(false);
+      setUserPickedTab(true);
+      setTab('catalog');
+    } catch (err) {
+      setOfferError(
+        err instanceof Error ? err.message : 'Unable to save product offer.'
+      );
+    } finally {
+      setSavingOffer(false);
+    }
+  };
+
+  const handleAdjustOfferStock = async (offer: VendorProduct, delta: number) => {
+    if (offer.vendorOwnerId !== firebaseUser.uid) {
+      setCatalogError('You can only update your own shop offers.');
+      return;
+    }
+    const nextStock = Math.max(0, Math.min(100000, offer.stock + delta));
+    if (nextStock === offer.stock) return;
+    setUpdatingProductId(offer.id);
+    setCatalogError(null);
+    setCatalogSuccess(null);
+    try {
+      await updateDoc(doc(db, 'vendorProducts', offer.id), {
+        stock: nextStock,
+        updatedAt: serverTimestamp(),
+      }).catch((err) =>
+        handleFirestoreError(err, OperationType.UPDATE, `vendorProducts/${offer.id}`)
+      );
+    } catch {
+      setCatalogError('Unable to update offer stock right now.');
+    } finally {
+      setUpdatingProductId(null);
+    }
+  };
+
+  const handleToggleOfferAvailability = async (offer: VendorProduct, label: string) => {
+    if (offer.vendorOwnerId !== firebaseUser.uid) {
+      setCatalogError('You can only update your own shop offers.');
+      return;
+    }
+    setUpdatingProductId(offer.id);
+    setCatalogError(null);
+    setCatalogSuccess(null);
+    try {
+      const nextAvail = !offer.isAvailable;
+      await updateDoc(doc(db, 'vendorProducts', offer.id), {
+        isAvailable: nextAvail,
+        updatedAt: serverTimestamp(),
+      }).catch((err) =>
+        handleFirestoreError(err, OperationType.UPDATE, `vendorProducts/${offer.id}`)
+      );
+      setCatalogSuccess(
+        `"${label}" is now ${nextAvail ? 'Listed' : 'Paused'} in your storefront.`
+      );
+    } catch {
+      setCatalogError('Unable to update availability.');
+    } finally {
+      setUpdatingProductId(null);
+    }
+  };
+
+  const handleDeleteOffer = async (offer: VendorProduct, label: string) => {
+    if (offer.vendorOwnerId !== firebaseUser.uid) {
+      setCatalogError('You can only remove offers belonging to your shop.');
+      setConfirmDeleteOfferId(null);
+      return;
+    }
+    setUpdatingProductId(offer.id);
+    setCatalogError(null);
+    setCatalogSuccess(null);
+    try {
+      await deleteDoc(doc(db, 'vendorProducts', offer.id)).catch((err) =>
+        handleFirestoreError(err, OperationType.DELETE, `vendorProducts/${offer.id}`)
+      );
+      setConfirmDeleteOfferId(null);
+      setCatalogSuccess(`Removed "${label}" from your shop inventory.`);
+    } catch {
+      setCatalogError('Unable to remove product from your shop.');
+    } finally {
+      setUpdatingProductId(null);
     }
   };
 
@@ -429,6 +799,10 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
       }
       setEditingProduct(prod);
       setPName(prod.name);
+      setPBrand(prod.brand || '');
+      setPKeywords(
+        Array.isArray(prod.keywords) ? prod.keywords.join(', ') : ''
+      );
       setPCategory(prod.category);
       setPPrice(String(prod.price));
       setPUnit(prod.unit);
@@ -442,6 +816,8 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
       const initialCat = myVendor?.category || MARKET_CATEGORIES[0];
       setEditingProduct(null);
       setPName('');
+      setPBrand('');
+      setPKeywords('');
       setPCategory(initialCat);
       setPPrice('120');
       setPUnit('500g');
@@ -497,6 +873,12 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
     e.preventDefault();
 
     const cleanName = pName.trim().slice(0, FIELD_LIMITS.PRODUCT_NAME_MAX);
+    const cleanBrand = pBrand.trim().slice(0, FIELD_LIMITS.PRODUCT_BRAND_MAX);
+    const cleanKeywords = pKeywords
+      .split(',')
+      .map((kw) => kw.trim().toLowerCase().slice(0, FIELD_LIMITS.PRODUCT_KEYWORD_LEN_MAX))
+      .filter(Boolean)
+      .slice(0, FIELD_LIMITS.PRODUCT_KEYWORDS_MAX);
     const cleanCategory = pCategory.trim().slice(0, FIELD_LIMITS.CATEGORY_MAX);
     const cleanDesc = pDesc.trim().slice(0, FIELD_LIMITS.PRODUCT_DESC_MAX);
     const cleanUnit = pUnit.trim().slice(0, FIELD_LIMITS.UNIT_MAX);
@@ -549,6 +931,8 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
       if (editingProduct) {
         await updateDoc(doc(db, 'products', productId), {
           name: cleanName,
+          brand: cleanBrand,
+          keywords: cleanKeywords,
           description: cleanDesc,
           category: cleanCategory,
           price: Math.round(priceNum * 100) / 100,
@@ -604,6 +988,8 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
           vendorOwnerId: firebaseUser.uid,
           vendorName: resolvedVendorName,
           name: cleanName,
+          ...(cleanBrand ? { brand: cleanBrand } : {}),
+          ...(cleanKeywords.length > 0 ? { keywords: cleanKeywords } : {}),
           description: cleanDesc,
           category: cleanCategory,
           price: Math.round(priceNum * 100) / 100,
@@ -725,13 +1111,18 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
             qty: number;
           }> = [];
           for (const item of order.items) {
-            const pRef = doc(db, 'products', item.productId);
+            const targetCol =
+              item.offerSource === 'vendorProducts' || item.vendorProductId
+                ? 'vendorProducts'
+                : 'products';
+            const targetId = item.vendorProductId || item.productId;
+            const pRef = doc(db, targetCol, targetId);
             const pSnap = await tx.get(pRef);
             if (pSnap.exists()) {
-              const pData = pSnap.data() as Product;
+              const pData = pSnap.data() as { stock?: number };
               restockRefs.push({
                 ref: pRef,
-                stock: pData.stock,
+                stock: typeof pData.stock === 'number' ? pData.stock : 0,
                 qty: item.quantity,
               });
             }
@@ -883,9 +1274,9 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
+    <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-8 space-y-4 sm:space-y-6">
       {/* Storefront Command Header & Workspace Tabs */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 sm:p-6 shadow-2xs space-y-4">
+      <div className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-2xs space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           <div className="flex items-start sm:items-center gap-3.5 min-w-0">
             <div className="w-12 h-12 rounded-xl overflow-hidden border border-slate-200 bg-emerald-50 shrink-0 flex items-center justify-center">
@@ -906,7 +1297,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-semibold text-[#0C831F]">
-                  Vendor Business Workspace
+                  Vendor Workspace
                 </span>
                 {myVendor && (
                   <>
@@ -925,19 +1316,19 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                   </>
                 )}
               </div>
-              <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 mt-0.5 truncate">
+              <h1 className="font-display text-lg sm:text-2xl font-bold text-slate-900 mt-0.5 truncate">
                 {myVendor ? myVendor.shopName : 'Launch Your Neighbourhood Shop'}
               </h1>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 p-1 bg-[#F7F9F8] border border-slate-200 rounded-xl overflow-x-auto no-scrollbar">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 w-full lg:w-auto">
+            <div className="flex items-center gap-1 p-1 bg-[#F7F9F8] border border-slate-200 rounded-xl overflow-x-auto no-scrollbar w-full sm:w-auto">
               {[
-                { id: 'orders' as const, label: `Orders (${vendorOrders.length})`, icon: ClipboardList },
-                { id: 'catalog' as const, label: `Products (${myProducts.length})`, icon: Package },
-                { id: 'shop' as const, label: 'Shop Profile', icon: Store },
-                { id: 'analytics' as const, label: 'Analytics', icon: BarChart3 },
+                { id: 'orders' as const, label: `Orders (${vendorOrders.length})`, mobileLabel: `Orders (${vendorOrders.length})`, icon: ClipboardList },
+                { id: 'catalog' as const, label: `My Products (${totalSkuCount})`, mobileLabel: `Products (${totalSkuCount})`, icon: Package },
+                { id: 'shop' as const, label: 'Shop Profile', mobileLabel: 'Shop', icon: Store },
+                { id: 'analytics' as const, label: 'Analytics', mobileLabel: 'Stats', icon: BarChart3 },
               ].map((item) => {
                 const Icon = item.icon;
                 const active = tab === item.id;
@@ -949,25 +1340,30 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                       setUserPickedTab(true);
                       setTab(item.id);
                     }}
-                    className={`inline-flex items-center gap-1.5 px-3.5 min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 min-h-[40px] sm:min-h-[38px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
                         ? 'bg-[#0C831F] text-white shadow-2xs'
                         : 'text-slate-600 hover:text-slate-900 hover:bg-white'
                     }`}
                   >
-                    <Icon className="w-3.5 h-3.5" />
-                    {item.label}
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="sm:hidden">{item.mobileLabel}</span>
+                    <span className="hidden sm:inline">{item.label}</span>
                   </button>
                 );
               })}
             </div>
             <button
               type="button"
-              onClick={() => openProductModal()}
-              className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer shadow-2xs shrink-0"
+              onClick={() => {
+                setPickerSearch('');
+                setPickerCategory('All');
+                setPickerOpen(true);
+              }}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 min-h-[44px] sm:min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer shadow-2xs shrink-0"
             >
               <Plus className="w-4 h-4" />
-              Add Product
+              Add from Master Catalogue
             </button>
           </div>
         </div>
@@ -975,15 +1371,15 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
 
       {/* Persistent Business KPI Summary Strip */}
       {myVendor && (
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-          <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+          <div className="p-3.5 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-500">Verified Sales</span>
-              <span className="w-8 h-8 rounded-lg bg-emerald-50 text-[#0C831F] flex items-center justify-center shrink-0">
-                <IndianRupee className="w-4 h-4" />
+              <span className="text-[11px] sm:text-xs font-medium text-slate-500">Verified Sales</span>
+              <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-emerald-50 text-[#0C831F] flex items-center justify-center shrink-0">
+                <IndianRupee className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </span>
             </div>
-            <div className="font-mono text-xl sm:text-2xl font-bold text-slate-900 mt-2 tabular-nums">
+            <div className="font-mono text-lg sm:text-2xl font-bold text-slate-900 mt-1.5 sm:mt-2 tabular-nums truncate">
               {formatINR(analytics.totalRevenue)}
             </div>
             <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
@@ -991,20 +1387,20 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
             </div>
           </div>
 
-          <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+          <div className="p-3.5 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-500">Active Orders</span>
+              <span className="text-[11px] sm:text-xs font-medium text-slate-500">Active Orders</span>
               <span
-                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center shrink-0 ${
                   analytics.actionNeededCount > 0
                     ? 'bg-amber-50 text-amber-700'
                     : 'bg-slate-100 text-slate-600'
                 }`}
               >
-                <Clock className="w-4 h-4" />
+                <Clock className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </span>
             </div>
-            <div className="font-mono text-xl sm:text-2xl font-bold text-slate-900 mt-2 tabular-nums">
+            <div className="font-mono text-lg sm:text-2xl font-bold text-slate-900 mt-1.5 sm:mt-2 tabular-nums">
               {analytics.activeCount}
             </div>
             <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
@@ -1012,14 +1408,14 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
             </div>
           </div>
 
-          <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+          <div className="p-3.5 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-500">Completed</span>
-              <span className="w-8 h-8 rounded-lg bg-emerald-50 text-[#0C831F] flex items-center justify-center shrink-0">
-                <CheckCircle2 className="w-4 h-4" />
+              <span className="text-[11px] sm:text-xs font-medium text-slate-500">Completed</span>
+              <span className="w-7 h-7 sm:w-8 sm:h-8 rounded-lg bg-emerald-50 text-[#0C831F] flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </span>
             </div>
-            <div className="font-mono text-xl sm:text-2xl font-bold text-slate-900 mt-2 tabular-nums">
+            <div className="font-mono text-lg sm:text-2xl font-bold text-slate-900 mt-1.5 sm:mt-2 tabular-nums">
               {analytics.deliveredCount}
             </div>
             <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
@@ -1027,24 +1423,24 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
             </div>
           </div>
 
-          <div className="p-4 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
+          <div className="p-3.5 sm:p-5 rounded-2xl border border-slate-200 bg-white shadow-2xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-500">Low Stock Items</span>
+              <span className="text-[11px] sm:text-xs font-medium text-slate-500">Low Stock Items</span>
               <span
-                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center shrink-0 ${
                   analytics.lowStockCount > 0
                     ? 'bg-amber-50 text-amber-700'
                     : 'bg-emerald-50 text-[#0C831F]'
                 }`}
               >
-                <AlertTriangle className="w-4 h-4" />
+                <AlertTriangle className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
               </span>
             </div>
-            <div className="font-mono text-xl sm:text-2xl font-bold text-slate-900 mt-2 tabular-nums">
+            <div className="font-mono text-lg sm:text-2xl font-bold text-slate-900 mt-1.5 sm:mt-2 tabular-nums">
               {analytics.lowStockCount}
             </div>
             <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
-              {myProducts.length} total SKUs listed
+              {totalSkuCount} total SKUs listed
             </div>
           </div>
         </div>
@@ -1310,14 +1706,24 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
         </div>
       )}
 
-      {/* TAB 2: PRODUCT CATALOG */}
+      {/* TAB 2: MANAGE MY PRODUCTS (MASTER CATALOGUE OFFERS + LEGACY LISTINGS) */}
       {tab === 'catalog' && (
-        <div className="space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3">
+        <div className="space-y-5">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
               <h2 className="font-display text-lg font-bold text-slate-900">
-                Product Inventory ({filteredMyProducts.length})
+                Manage My Products ({joinedOffers.length})
               </h2>
+              <div className="flex items-center gap-2 px-3 h-[38px] rounded-xl border border-slate-200 bg-white">
+                <Search className="w-3.5 h-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={offerSearchFilter}
+                  onChange={(e) => setOfferSearchFilter(e.target.value)}
+                  placeholder="Filter my products..."
+                  className="text-xs outline-none w-36 sm:w-44"
+                />
+              </div>
               <select
                 value={catalogCategoryFilter}
                 onChange={(e) => setCatalogCategoryFilter(e.target.value)}
@@ -1333,25 +1739,35 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
               </select>
             </div>
             <div className="flex flex-wrap gap-2">
-              {myProducts.length === 0 && (
+              {totalSkuCount === 0 && (
                 <button
                   type="button"
                   disabled={seedingSample}
                   onClick={() => void handleSeedSampleCatalog()}
                   className="px-3.5 min-h-[42px] text-xs font-semibold text-amber-950 bg-[#F8CB46] hover:bg-amber-300 rounded-xl cursor-pointer"
                 >
-                  {seedingSample ? 'Seeding...' : 'Seed 8 Sample Products'}
+                  {seedingSample ? 'Adding...' : 'Quick Add 8 Starter Items'}
                 </button>
               )}
               <button
                 type="button"
-                onClick={() => openProductModal()}
+                onClick={() => {
+                  setPickerSearch('');
+                  setPickerCategory('All');
+                  setPickerOpen(true);
+                }}
                 className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer shadow-2xs"
               >
                 <Plus className="w-4 h-4" />
-                Add Product
+                Add from Master Catalogue ({activeCatalogueItems.length})
               </button>
             </div>
+          </div>
+
+          <div className="px-4 py-3 rounded-xl bg-[#F7F9F8] border border-slate-200 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              Mohalla Mart manages the central product catalogue (images, brands &amp; units). Select items from the Master Catalogue to set your shop&apos;s selling price, stock, and availability.
+            </span>
           </div>
 
           {catalogSuccess && (
@@ -1383,27 +1799,304 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
             </div>
           )}
 
-          {filteredMyProducts.length === 0 ? (
+          {joinedOffers.length === 0 ? (
             <div className="p-10 rounded-2xl border border-slate-200 bg-white text-center text-sm text-slate-500 space-y-3">
               <p>
-                {myProducts.length === 0
-                  ? 'No products yet. Add your first product or seed sample items to go live.'
-                  : 'No products in this category.'}
+                {myVendorOffers.length === 0
+                  ? 'You have not added any Master Catalogue products to your shop yet.'
+                  : 'No shop offers match this filter.'}
               </p>
-              {myProducts.length === 0 && (
-                <button
-                  type="button"
-                  onClick={() => openProductModal()}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  Add Your First Product
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setPickerSearch('');
+                  setPickerCategory('All');
+                  setPickerOpen(true);
+                }}
+                className="inline-flex items-center justify-center gap-1.5 px-4 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                Browse Master Catalogue
+              </button>
             </div>
           ) : (
             <>
-              {/* Desktop Business Table */}
+              <div className="hidden md:block overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs">
+                <table className="w-full text-left text-sm">
+                  <thead className="bg-[#F7F9F8] border-b border-slate-200 text-xs text-slate-600">
+                    <tr>
+                      <th className="py-3.5 px-4 font-semibold">Master Product</th>
+                      <th className="py-3.5 px-4 font-semibold">Category</th>
+                      <th className="py-3.5 px-4 font-semibold text-right">Your Price</th>
+                      <th className="py-3.5 px-4 font-semibold text-right">Stock</th>
+                      <th className="py-3.5 px-4 font-semibold">Status</th>
+                      <th className="py-3.5 px-4 font-semibold text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {joinedOffers.map(({ offer, catalogue }) => {
+                      const label = catalogue?.name || offer.catalogueId;
+                      return (
+                        <tr key={offer.id} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-3 px-4 max-w-[320px]">
+                            <div className="flex items-center gap-3">
+                              {catalogue?.imageUrl && (
+                                <img
+                                  src={catalogue.imageUrl}
+                                  alt={label}
+                                  referrerPolicy="no-referrer"
+                                  className="w-11 h-11 rounded-lg object-contain bg-[#F7F9F8] p-1 border border-slate-200 shrink-0"
+                                />
+                              )}
+                              <div className="min-w-0">
+                                <div className="font-semibold text-slate-900 truncate">{label}</div>
+                                <div className="text-xs text-slate-500 truncate">
+                                  {catalogue?.brand ? `${catalogue.brand} · ` : ''}
+                                  {catalogue?.unit || 'Standard'}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
+                            {catalogue?.category || 'General'}
+                          </td>
+                          <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
+                            {formatINR(offer.price)}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5 font-mono tabular-nums">
+                              <button
+                                type="button"
+                                disabled={updatingProductId === offer.id || offer.stock <= 0}
+                                onClick={() => void handleAdjustOfferStock(offer, -1)}
+                                className="w-7 h-7 rounded-lg border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                                aria-label="Decrease stock"
+                              >
+                                <Minus className="w-3 h-3" />
+                              </button>
+                              <span
+                                className={`w-8 text-center text-xs font-semibold ${
+                                  offer.stock <= 5 ? 'text-amber-700' : 'text-slate-900'
+                                }`}
+                              >
+                                {offer.stock}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={updatingProductId === offer.id}
+                                onClick={() => void handleAdjustOfferStock(offer, 1)}
+                                className="w-7 h-7 rounded-lg border border-slate-200 flex items-center justify-center text-slate-600 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                                aria-label="Increase stock"
+                              >
+                                <Plus className="w-3 h-3" />
+                              </button>
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 text-xs whitespace-nowrap">
+                            <button
+                              type="button"
+                              disabled={updatingProductId === offer.id}
+                              onClick={() => void handleToggleOfferAvailability(offer, label)}
+                              className={`underline font-semibold cursor-pointer disabled:opacity-50 ${
+                                offer.isAvailable && offer.stock > 0
+                                  ? 'text-[#0C831F]'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              {offer.isAvailable
+                                ? offer.stock > 0
+                                  ? 'Listed'
+                                  : 'Out of Stock'
+                                : 'Paused'}
+                            </button>
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              {catalogue && (
+                                <button
+                                  type="button"
+                                  onClick={() => openOfferEditor(catalogue, offer)}
+                                  className="p-2 text-slate-500 hover:text-[#0C831F] hover:bg-emerald-50 rounded-lg cursor-pointer"
+                                  title="Edit price & stock"
+                                  aria-label={`Edit ${label}`}
+                                >
+                                  <Edit3 className="w-4 h-4" />
+                                </button>
+                              )}
+                              {confirmDeleteOfferId === offer.id ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={updatingProductId === offer.id}
+                                    onClick={() => void handleDeleteOffer(offer, label)}
+                                    className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-red-600 hover:bg-red-700 rounded-lg cursor-pointer disabled:opacity-50"
+                                  >
+                                    Confirm
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeleteOfferId(null)}
+                                    className="px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 rounded-lg cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteOfferId(offer.id)}
+                                  className="p-2 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-lg cursor-pointer"
+                                  title="Remove from shop"
+                                  aria-label={`Remove ${label}`}
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="md:hidden space-y-3">
+                {joinedOffers.map(({ offer, catalogue }) => {
+                  const label = catalogue?.name || offer.catalogueId;
+                  return (
+                    <div
+                      key={offer.id}
+                      className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-2xs"
+                    >
+                      <div className="flex items-start gap-3">
+                        {catalogue?.imageUrl && (
+                          <img
+                            src={catalogue.imageUrl}
+                            alt={label}
+                            referrerPolicy="no-referrer"
+                            className="w-14 h-14 rounded-xl object-contain bg-[#F7F9F8] p-1 border border-slate-200 shrink-0"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <h3 className="font-semibold text-sm text-slate-900 line-clamp-2">
+                              {label}
+                            </h3>
+                            <span className="font-mono text-sm font-bold text-slate-900 tabular-nums shrink-0">
+                              {formatINR(offer.price)}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {catalogue?.brand ? `${catalogue.brand} · ` : ''}
+                            {catalogue?.unit || 'Unit'} · {catalogue?.category || 'Catalogue'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100">
+                        <div className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+                          <span className="text-xs font-sans text-slate-500 mr-0.5">
+                            Stock:
+                          </span>
+                          <button
+                            type="button"
+                            disabled={updatingProductId === offer.id || offer.stock <= 0}
+                            onClick={() => void handleAdjustOfferStock(offer, -1)}
+                            className="w-10 h-10 rounded-xl border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                            aria-label="Decrease stock"
+                          >
+                            <Minus className="w-4 h-4" />
+                          </button>
+                          <span className="w-8 text-center text-xs font-bold text-slate-900">
+                            {offer.stock}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={updatingProductId === offer.id}
+                            onClick={() => void handleAdjustOfferStock(offer, 1)}
+                            className="w-10 h-10 rounded-xl border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                            aria-label="Increase stock"
+                          >
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={updatingProductId === offer.id}
+                          onClick={() => void handleToggleOfferAvailability(offer, label)}
+                          className={`px-3 min-h-[40px] text-xs font-semibold rounded-xl border cursor-pointer disabled:opacity-50 ${
+                            offer.isAvailable && offer.stock > 0
+                              ? 'border-emerald-200 bg-emerald-50 text-[#0C831F]'
+                              : 'border-slate-200 bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          {offer.isAvailable
+                            ? offer.stock > 0
+                              ? 'Listed'
+                              : 'Out of Stock'
+                            : 'Paused'}
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {catalogue && (
+                          <button
+                            type="button"
+                            onClick={() => openOfferEditor(catalogue, offer)}
+                            className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                            Edit Price &amp; Stock
+                          </button>
+                        )}
+                        {confirmDeleteOfferId === offer.id ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={updatingProductId === offer.id}
+                              onClick={() => void handleDeleteOffer(offer, label)}
+                              className="px-3 min-h-[44px] text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer"
+                            >
+                              Confirm
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteOfferId(null)}
+                              className="px-3 min-h-[44px] text-xs font-medium text-slate-600 bg-slate-100 rounded-xl cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteOfferId(offer.id)}
+                            className="px-3.5 min-h-[44px] inline-flex items-center justify-center gap-1 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-xl cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Remove
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          )}
+
+          {filteredMyProducts.length > 0 && (
+            <div className="pt-4 border-t border-slate-200 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-bold text-slate-700">
+                  Legacy Custom Shop Listings ({filteredMyProducts.length})
+                </h3>
+                <span className="text-[11px] text-slate-500">
+                  Earlier direct listings preserved for existing customers
+                </span>
+              </div>
               <div className="hidden md:block overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-2xs">
                 <table className="w-full text-left text-sm">
                   <thead className="bg-[#F7F9F8] border-b border-slate-200 text-xs text-slate-600">
@@ -1433,6 +2126,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                             <div className="min-w-0">
                               <div className="font-semibold text-slate-900 truncate">{p.name}</div>
                               <div className="text-xs text-slate-500">
+                                {p.brand ? `${p.brand} · ` : ''}
                                 {p.unit} · Added {formatDateTime(p.createdAt)}
                               </div>
                               {p.description && (
@@ -1573,6 +2267,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                           </span>
                         </div>
                         <p className="text-xs text-slate-500 mt-0.5">
+                          {p.brand ? `${p.brand} · ` : ''}
                           {p.unit} · {p.category} · {formatDateTime(p.createdAt)}
                         </p>
                         {p.description && (
@@ -1583,19 +2278,19 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                    <div className="flex items-center justify-between gap-2 pt-2.5 border-t border-slate-100">
                       <div className="inline-flex items-center gap-1.5 font-mono tabular-nums">
-                        <span className="text-xs font-sans text-slate-500 mr-1">
+                        <span className="text-xs font-sans text-slate-500 mr-0.5">
                           Stock:
                         </span>
                         <button
                           type="button"
                           disabled={updatingProductId === p.id || p.stock <= 0}
                           onClick={() => void handleQuickAdjustStock(p, -1)}
-                          className="w-8 h-8 rounded-lg border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                          className="w-10 h-10 rounded-xl border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
                           aria-label="Decrease stock"
                         >
-                          <Minus className="w-3.5 h-3.5" />
+                          <Minus className="w-4 h-4" />
                         </button>
                         <span
                           className={`w-8 text-center text-xs font-bold ${
@@ -1608,10 +2303,10 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                           type="button"
                           disabled={updatingProductId === p.id}
                           onClick={() => void handleQuickAdjustStock(p, 1)}
-                          className="w-8 h-8 rounded-lg border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
+                          className="w-10 h-10 rounded-xl border border-slate-200 flex items-center justify-center text-slate-700 hover:bg-slate-100 cursor-pointer disabled:opacity-40"
                           aria-label="Increase stock"
                         >
-                          <Plus className="w-3.5 h-3.5" />
+                          <Plus className="w-4 h-4" />
                         </button>
                       </div>
 
@@ -1619,7 +2314,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                         type="button"
                         disabled={updatingProductId === p.id}
                         onClick={() => void handleToggleProductAvailability(p)}
-                        className={`px-3 min-h-[36px] text-xs font-semibold rounded-lg border cursor-pointer disabled:opacity-50 ${
+                        className={`px-3 min-h-[40px] text-xs font-semibold rounded-xl border cursor-pointer disabled:opacity-50 ${
                           p.isAvailable && p.stock > 0
                             ? 'border-emerald-200 bg-emerald-50 text-[#0C831F]'
                             : 'border-slate-200 bg-slate-100 text-slate-600'
@@ -1637,7 +2332,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                       <button
                         type="button"
                         onClick={() => openProductModal(p)}
-                        className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[40px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
+                        className="flex-1 inline-flex items-center justify-center gap-1.5 min-h-[44px] text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-xl cursor-pointer"
                       >
                         <Edit3 className="w-3.5 h-3.5" />
                         Edit Details
@@ -1648,14 +2343,14 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                             type="button"
                             disabled={updatingProductId === p.id}
                             onClick={() => void handleDeleteProduct(p)}
-                            className="px-3 min-h-[40px] text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer disabled:opacity-50"
+                            className="px-3 min-h-[44px] text-xs font-semibold text-white bg-red-600 hover:bg-red-700 rounded-xl cursor-pointer disabled:opacity-50"
                           >
                             {updatingProductId === p.id ? 'Deleting...' : 'Confirm'}
                           </button>
                           <button
                             type="button"
                             onClick={() => setConfirmDeleteId(null)}
-                            className="px-3 min-h-[40px] text-xs font-medium text-slate-600 bg-slate-100 rounded-xl cursor-pointer"
+                            className="px-3 min-h-[44px] text-xs font-medium text-slate-600 bg-slate-100 rounded-xl cursor-pointer"
                           >
                             Cancel
                           </button>
@@ -1664,7 +2359,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(p.id)}
-                          className="px-3.5 min-h-[40px] inline-flex items-center justify-center gap-1 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-xl cursor-pointer"
+                          className="px-3.5 min-h-[44px] inline-flex items-center justify-center gap-1 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 rounded-xl cursor-pointer"
                           aria-label={`Delete ${p.name}`}
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1675,7 +2370,7 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                   </div>
                 ))}
               </div>
-            </>
+            </div>
           )}
         </div>
       )}
@@ -1854,6 +2549,40 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
             />
           </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Standard Delivery Charge (₹)
+              </label>
+              <input
+                type="number"
+                min="0"
+                max="500"
+                step="1"
+                value={shopDeliveryFee}
+                onChange={(e) => setShopDeliveryFee(e.target.value)}
+                placeholder="e.g. 20"
+                className="w-full px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1.5">
+                Estimated Delivery Time (Minutes · Optional)
+              </label>
+              <input
+                type="number"
+                min="5"
+                max="240"
+                step="1"
+                value={shopEstimatedMins}
+                onChange={(e) => setShopEstimatedMins(e.target.value)}
+                placeholder="Leave blank if variable"
+                className="w-full px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+              />
+            </div>
+          </div>
+
           <label className="flex items-center gap-2.5 text-sm font-medium text-slate-800 cursor-pointer min-h-[40px]">
             <input
               type="checkbox"
@@ -1901,11 +2630,11 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                         : 0;
                     return (
                       <div key={tp.name} className="space-y-1.5">
-                        <div className="flex justify-between gap-2 text-xs">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-0.5 sm:gap-2 text-xs">
                           <span className="font-semibold text-slate-900 truncate">
                             {tp.name}
                           </span>
-                          <span className="font-mono text-slate-600 tabular-nums shrink-0">
+                          <span className="font-mono text-slate-600 tabular-nums shrink-0 text-[11px] sm:text-xs">
                             {tp.qty} sold · {formatINR(tp.rev)} ({pct}%)
                           </span>
                         </div>
@@ -2005,7 +2734,13 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                     </div>
                     <button
                       type="button"
-                      onClick={() => openProductModal(p)}
+                      onClick={() => {
+                        if (p.kind === 'offer' && p.catalogue) {
+                          openOfferEditor(p.catalogue, p.offer);
+                        } else if (p.kind === 'legacy') {
+                          openProductModal(p.product);
+                        }
+                      }}
                       className="px-2.5 min-h-[34px] text-xs font-semibold text-[#0C831F] bg-emerald-50 hover:bg-emerald-100 rounded-lg cursor-pointer shrink-0"
                     >
                       Restock
@@ -2018,27 +2753,255 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
         </div>
       )}
 
+      {/* Master Catalogue Picker Modal (Vendors select from Mohalla Mart's Master Catalogue) */}
+      {pickerOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-4xl shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden pb-safe">
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 bg-[#F7F9F8]">
+              <div className="min-w-0">
+                <h3 className="font-display text-base sm:text-lg font-bold text-slate-900">
+                  Mohalla Mart Master Catalogue
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Select verified products to stock in your shop and set your own selling price.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPickerOpen(false)}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+                aria-label="Close catalogue browser"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3 border-b border-slate-200 flex flex-wrap items-center gap-2.5 bg-white">
+              <div className="flex-1 min-w-[180px] flex items-center gap-2 px-3 h-10 rounded-xl bg-[#F7F9F8] border border-slate-200">
+                <Search className="w-4 h-4 text-slate-400 shrink-0" />
+                <input
+                  type="text"
+                  value={pickerSearch}
+                  onChange={(e) => setPickerSearch(e.target.value)}
+                  placeholder="Search Amul butter, atta, rice, apples, soap..."
+                  className="w-full text-xs sm:text-sm bg-transparent outline-none"
+                />
+              </div>
+              <select
+                value={pickerCategory}
+                onChange={(e) => setPickerCategory(e.target.value)}
+                className="h-10 px-3 text-xs rounded-xl border border-slate-200 bg-white font-medium"
+              >
+                <option value="All">All Categories ({activeCatalogueItems.length})</option>
+                {MARKET_CATEGORIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-4 sm:p-5 bg-[#F8FAF9]">
+              {pickerFilteredItems.length === 0 ? (
+                <div className="py-12 px-4 text-center bg-white rounded-2xl border border-slate-200 text-xs text-slate-500 space-y-1.5">
+                  <p className="font-semibold text-slate-700">
+                    {activeCatalogueItems.length === 0
+                      ? 'The central Master Catalogue has not been synced to Firestore yet.'
+                      : 'No Master Catalogue items match your search.'}
+                  </p>
+                  {activeCatalogueItems.length === 0 && (
+                    <p>
+                      The Mohalla Mart Administrator (goeludayan@gmail.com) must sign in once to publish the curated central catalogue.
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {pickerFilteredItems.map((catItem) => {
+                    const existingOffer = offerByCatalogueId.get(catItem.id);
+                    return (
+                      <div
+                        key={catItem.id}
+                        className="p-3 rounded-xl bg-white border border-slate-200 flex items-center gap-3"
+                      >
+                        <img
+                          src={catItem.imageUrl}
+                          alt={catItem.name}
+                          referrerPolicy="no-referrer"
+                          className="w-14 h-14 rounded-lg object-contain bg-[#F7F9F8] p-1 border border-slate-100 shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10px] font-semibold text-slate-500 truncate">
+                            {catItem.brand ? `${catItem.brand} · ` : ''}
+                            {catItem.subcategory}
+                          </div>
+                          <h4 className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                            {catItem.name}
+                          </h4>
+                          <div className="text-[11px] text-slate-500">{catItem.unit}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => openOfferEditor(catItem, existingOffer)}
+                          className={`px-3 min-h-[38px] rounded-xl text-xs font-semibold shrink-0 cursor-pointer ${
+                            existingOffer
+                              ? 'bg-emerald-50 text-[#0C831F] border border-emerald-200'
+                              : 'bg-[#0C831F] hover:bg-emerald-800 text-white'
+                          }`}
+                        >
+                          {existingOffer
+                            ? `In Shop · ${formatINR(existingOffer.price)}`
+                            : '+ Add'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Vendor Offer Price & Stock Modal */}
+      {offerModalOpen && selectedCatalogueItem && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <form
+            onSubmit={handleSaveOffer}
+            className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-md shadow-2xl overflow-hidden pb-safe"
+          >
+            <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Tag className="w-4 h-4 text-[#0C831F]" />
+                <h3 className="font-display text-base font-bold text-slate-900">
+                  {editingOffer ? 'Update Shop Offer' : 'Set Your Shop Price & Stock'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOfferModalOpen(false)}
+                className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="p-3 rounded-xl bg-[#F7F9F8] border border-slate-200 flex items-center gap-3">
+                <img
+                  src={selectedCatalogueItem.imageUrl}
+                  alt={selectedCatalogueItem.name}
+                  referrerPolicy="no-referrer"
+                  className="w-14 h-14 rounded-lg object-contain bg-white p-1 border border-slate-200 shrink-0"
+                />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-slate-500">
+                    {selectedCatalogueItem.brand
+                      ? `${selectedCatalogueItem.brand} · `
+                      : ''}
+                    {selectedCatalogueItem.category}
+                  </div>
+                  <div className="text-sm font-bold text-slate-900">
+                    {selectedCatalogueItem.name}
+                  </div>
+                  <div className="text-xs text-slate-600">{selectedCatalogueItem.unit}</div>
+                </div>
+              </div>
+
+              {offerError && (
+                <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                  {offerError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Selling Price (₹) *
+                  </label>
+                  <input
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    required
+                    value={offerPrice}
+                    onChange={(e) => setOfferPrice(e.target.value)}
+                    className="w-full px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Stock Quantity *
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    required
+                    value={offerStock}
+                    onChange={(e) => setOfferStock(e.target.value)}
+                    className="w-full px-3.5 min-h-[44px] text-sm border border-slate-300 rounded-xl font-mono focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                  />
+                </div>
+              </div>
+
+              <label className="flex items-center gap-2.5 text-xs font-medium text-slate-700 cursor-pointer min-h-[36px]">
+                <input
+                  type="checkbox"
+                  checked={offerAvailable}
+                  onChange={(e) => setOfferAvailable(e.target.checked)}
+                  className="w-4 h-4 accent-[#0C831F] rounded"
+                />
+                <span>Available for customers to order from my shop</span>
+              </label>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-slate-200 flex items-center justify-end gap-2 bg-[#F7F9F8]">
+              <button
+                type="button"
+                onClick={() => setOfferModalOpen(false)}
+                className="px-4 min-h-[42px] text-xs font-semibold text-slate-600 hover:bg-slate-200 rounded-xl cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingOffer}
+                className="px-5 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                {savingOffer && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>{editingOffer ? 'Save Offer' : 'Publish to My Shop'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Add / Edit Product Modal */}
       {productModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
           <form
             onSubmit={handleSaveProduct}
-            className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-lg p-5 sm:p-6 space-y-4 shadow-2xl max-h-[92vh] overflow-y-auto pb-safe"
+            className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-lg shadow-2xl max-h-[92dvh] flex flex-col overflow-hidden pb-safe"
           >
-            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+            <div className="sm:hidden pt-2.5 pb-1 flex justify-center shrink-0">
+              <span className="w-10 h-1 rounded-full bg-slate-200" />
+            </div>
+            <div className="flex items-center justify-between px-5 sm:px-6 py-3 border-b border-slate-100 shrink-0">
               <h3 className="font-display text-base font-bold text-slate-900">
                 {editingProduct ? 'Edit Product' : 'Add New Product'}
               </h3>
               <button
                 type="button"
                 onClick={() => setProductModalOpen(false)}
-                className="p-2 text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer"
                 aria-label="Close product modal"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
+            <div className="flex-1 overflow-y-auto px-5 sm:px-6 py-4 space-y-4">
             {productError && (
               <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
                 {productError}
@@ -2085,6 +3048,35 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
                     </option>
                   ))}
                 </select>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Brand Name (Optional)
+                </label>
+                <input
+                  type="text"
+                  maxLength={FIELD_LIMITS.PRODUCT_BRAND_MAX}
+                  value={pBrand}
+                  onChange={(e) => setPBrand(e.target.value)}
+                  placeholder="e.g. Amul, Aashirvaad, Local Farm"
+                  className="w-full px-3.5 min-h-[42px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Search Keywords (Comma-separated)
+                </label>
+                <input
+                  type="text"
+                  maxLength={250}
+                  value={pKeywords}
+                  onChange={(e) => setPKeywords(e.target.value)}
+                  placeholder="e.g. atta, wheat flour, chakki"
+                  className="w-full px-3.5 min-h-[42px] text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#0C831F]"
+                />
               </div>
             </div>
 
@@ -2255,19 +3247,20 @@ export const VendorDashboard: React.FC<VendorDashboardProps> = ({
               />
               <span>Available for customers to purchase</span>
             </label>
+            </div>
 
-            <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
+            <div className="px-5 sm:px-6 py-3.5 bg-white border-t border-slate-100 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => setProductModalOpen(false)}
-                className="px-4 min-h-[42px] text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
+                className="px-4 min-h-[44px] text-xs font-semibold text-slate-600 hover:bg-slate-100 rounded-xl cursor-pointer"
               >
                 Cancel
               </button>
               <button
                 type="submit"
                 disabled={savingProduct}
-                className="px-5 min-h-[42px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50"
+                className="px-5 min-h-[44px] text-xs font-semibold text-white bg-[#0C831F] hover:bg-emerald-800 rounded-xl cursor-pointer disabled:opacity-50"
               >
                 {savingProduct ? 'Saving...' : 'Save Product'}
               </button>

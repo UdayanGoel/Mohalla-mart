@@ -194,8 +194,8 @@ export const LocalMarketplaceSection: React.FC<LocalMarketplaceSectionProps> = (
 
   return (
     <div
-      className={`page-width py-6 sm:py-8 space-y-6 overflow-x-hidden ${
-        totalItems > 0 ? 'pb-28 md:pb-16' : 'pb-12'
+      className={`page-width py-5 sm:py-8 space-y-5 sm:space-y-6 overflow-x-hidden ${
+        totalItems > 0 ? 'pb-32 md:pb-16' : 'pb-12'
       }`}
     >
       {!selectedShop ? (
@@ -206,7 +206,7 @@ export const LocalMarketplaceSection: React.FC<LocalMarketplaceSectionProps> = (
                 <Store className="w-3.5 h-3.5 shrink-0" />
                 <span>Local shops</span>
               </div>
-              <h1 className="font-display text-[25px] sm:text-[30px] font-bold text-[var(--forest)] tracking-tight mt-1">
+              <h1 className="font-display text-[22px] sm:text-[30px] font-bold text-[var(--forest)] tracking-tight mt-1">
                 Good shops. Great neighbours.
               </h1>
               <p className="text-xs sm:text-sm text-[var(--muted-foreground)] mt-1">

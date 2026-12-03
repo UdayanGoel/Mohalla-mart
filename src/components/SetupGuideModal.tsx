@@ -13,10 +13,13 @@ export const SetupGuideModal: React.FC<SetupGuideModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
-      <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden my-auto pb-safe">
-        <div className="px-5 sm:px-6 py-4 border-b border-slate-200 flex items-center justify-between gap-3">
-          <div>
+    <div className="fixed inset-0 z-50 bg-slate-950/45 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white border border-slate-200 rounded-t-3xl sm:rounded-2xl w-full max-w-2xl shadow-2xl overflow-hidden max-h-[92dvh] flex flex-col pb-safe">
+        <div className="flex justify-center pt-2.5 pb-1 sm:hidden shrink-0">
+          <span className="w-10 h-1 rounded-full bg-slate-300" />
+        </div>
+        <div className="px-4 sm:px-6 py-3 sm:py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+          <div className="min-w-0">
             <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
               Mohalla Mart — Setup, Deployment &amp; Role Testing Guide
             </h2>
@@ -27,14 +30,14 @@ export const SetupGuideModal: React.FC<SetupGuideModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-2 text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer shrink-0"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center text-slate-500 hover:text-slate-900 rounded-xl cursor-pointer shrink-0"
             aria-label="Close guide"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="p-5 sm:p-6 max-h-[80vh] overflow-y-auto space-y-6 text-sm text-slate-700 leading-relaxed">
+        <div className="p-4 sm:p-6 flex-1 overflow-y-auto space-y-6 text-sm text-slate-700 leading-relaxed">
           <section className="space-y-2">
             <h3 className="font-display text-base font-bold text-slate-900">
               1. Environment &amp; API Keys
